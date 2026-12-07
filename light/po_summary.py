@@ -370,9 +370,9 @@ def to_po_summary_excel(df: pd.DataFrame, report_date=None, logo_path=None) -> b
         ex.row_dimensions[c_top + 1].height = 15
         # charts 1-2 read years from the year table (header row = r0+1), so use Total/Open columns
         series_chart("TOTAL PO vs OPEN PO — BY YEAR", (first, first + 2), [2, 4], [GREEN, ORANGE],
-                     f"A{ch_row}", 15.5, 8.2)
+                     f"A{ch_row}", 14.0, 8.2)
         series_chart("TOTAL vs OPEN PO SPEND — BY YEAR (SAR M)", (first, first + 2), [3, 5], [GREEN, ORANGE],
-                     f"D{ch_row}", 19.5, 8.2, False, '0.0,,"M"')
+                     f"D{ch_row}", 18.6, 8.2, False, '0.0,,"M"')
         ch3 = BarChart()
         for col in (2, 4, 6):
             ch3.add_data(Reference(ex, min_col=col, min_row=s_fr, max_row=s_lr), titles_from_data=False)
@@ -381,7 +381,7 @@ def to_po_summary_excel(df: pd.DataFrame, report_date=None, logo_path=None) -> b
         for s, y in zip(ch3.series, years):
             s.tx = SeriesLabel(v=str(y))
         ch3.set_categories(Reference(ex, min_col=1, min_row=s_fr, max_row=s_lr))
-        style_chart(ch3, "OPEN PO BY SECTOR & YEAR", [KHAKI, GREEN, ORANGE], 20.5, 8.2)
+        style_chart(ch3, "OPEN PO BY SECTOR & YEAR", [KHAKI, GREEN, ORANGE], 20.0, 8.2)
         ex.add_chart(ch3, f"I{ch_row}")
         ch4 = BarChart()
         for col in (2, 4, 6):
@@ -389,7 +389,7 @@ def to_po_summary_excel(df: pd.DataFrame, report_date=None, logo_path=None) -> b
         for s, y in zip(ch4.series, years):
             s.tx = SeriesLabel(v=str(y))
         ch4.set_categories(Reference(ex, min_col=1, min_row=e_fr, max_row=e_lr))
-        style_chart(ch4, f"OPEN PO BY ENTITY & YEAR ({years[0]} → {years[2]})", [KHAKI, GREEN, ORANGE], 56, 9)
+        style_chart(ch4, f"OPEN PO BY ENTITY & YEAR ({years[0]} → {years[2]})", [KHAKI, GREEN, ORANGE], 52.5, 10, False)
         ex.add_chart(ch4, f"A{ch_row + 17}")
 
         # ── Entity x Year tracker sheets ─────────────────────────────────────

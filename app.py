@@ -24,6 +24,7 @@ from light.pipeline import (
     find_unmapped_entities,
     category_coverage,
 )
+from light.compare import compare_open_pos, to_comparison_excel
 from light.po_summary import to_po_summary_excel
 from light.reports import to_excel_bytes, to_open_po_excel
 from light.theme import BRAND_SCALE, CSS, GREEN, KHAKI, ORANGE, PIE_COLORS, SECTOR_COLORS, style_fig
@@ -58,11 +59,12 @@ _cat_problem = category_master_problem()
 if _cat_problem:
     st.warning(f"⚠️ **Category mapping unavailable.** Main Category / Segment / Subcategory will be blank. {_cat_problem}")
 
-tab_clean, tab_dash, tab_open, tab_summary = st.tabs([
+tab_clean, tab_dash, tab_open, tab_summary, tab_compare = st.tabs([
     "  🧹  Data Cleaning  ",
     "  📊  Analytics Dashboard  ",
     "  📋  Open PO Tracker  ",
     "  📈  PO Summary Report  ",
+    "  🔄  Before vs After  ",
 ])
 
 
@@ -967,5 +969,61 @@ with tab_summary:
           <h3 style="color:#243322; margin:0 0 8px 0; font-weight:700;">Upload a Cleaned PO Report</h3>
           <p style="color:#c57e1f; margin:0 0 6px 0; font-size:0.95rem;">Generates a complete summary report with Summary sheet, Entity×Year breakdown, and Cleaned Data.</p>
           <p style="color:#889985; margin:0; font-size:0.85rem;">Multiple sheets with professional formatting & complete data export.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+
+# ══════════════════════════════════════════════════════════════
+# TAB 5 – BEFORE vs AFTER (how many Open POs were closed)
+# ══════════════════════════════════════════════════════════════
+with tab_compare:
+    st.markdown('<div class="section-title">🔄 Open PO — Before vs After</div>', unsafe_allow_html=True)
+    st.caption("Upload the Cleaned Data of an earlier run (Before) and a later run (After). POs are matched on "
+               "Purchase id: the report shows how many Open POs were closed, how many are new and what is still open.")
+    cb1, cb2 = st.columns(2)
+    with cb1:
+        up_before = st.file_uploader("BEFORE – cleaned data", type=["xlsx", "xls", "csv"], key="cmp_before")
+    with cb2:
+        up_after = st.file_uploader("AFTER – cleaned data", type=["xlsx", "xls", "csv"], key="cmp_after")
+
+    if up_before and up_after:
+        try:
+            with st.spinner("Comparing…"):
+                df_b = load_data(up_before.getvalue(), up_before.name)
+                df_a = load_data(up_after.getvalue(), up_after.name)
+                res = compare_open_pos(df_b, df_a)
+        except ValueError as e:
+            st.error(str(e))
+            res = None
+        if res:
+            k = res["kpis"]
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric("Open POs – Before", f"{k['open_before']:,}", help=f"SAR {k['spend_before']:,.0f}")
+            m2.metric("Closed", f"{k['closed']:,}", help=f"{k['closure_rate']:.1%} of the Open POs in Before")
+            m3.metric("New", f"{k['new']:,}", help="Open in After but not open in Before")
+            m4.metric("Open POs – After", f"{k['open_after']:,}", help=f"SAR {k['spend_after']:,.0f}")
+            m5.metric("Net change", f"{k['net_change']:+,}", help=f"Spend change SAR {k['spend_change']:+,.0f}")
+            st.info(f"**{k['closed']:,}** of **{k['open_before']:,}** Open POs were closed "
+                    f"({k['closure_rate']:.1%}, SAR {k['spend_closed']:,.0f}); **{k['new']:,}** new Open POs "
+                    f"(SAR {k['spend_new']:,.0f}); **{k['still_open']:,}** are still open.")
+            for title, key in (("By sector", "by_sector"), ("By entity", "by_entity"), ("By year", "by_year")):
+                if not res[key].empty:
+                    st.markdown(f'<div class="section-title">{title}</div>', unsafe_allow_html=True)
+                    st.dataframe(res[key], hide_index=True, **STRETCH)
+            lbl_b = pd.Timestamp.today().strftime("%d %b %Y")
+            st.download_button(
+                label="⬇️  Download Before vs After report (.xlsx)",
+                data=to_comparison_excel(res, before_label=up_before.name.rsplit(".", 1)[0],
+                                         after_label=up_after.name.rsplit(".", 1)[0]),
+                file_name=f"PO Before vs After_{pd.Timestamp.today():%Y-%m-%d}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                **STRETCH,
+            )
+    else:
+        st.markdown("""
+        <div class="section-card" style="text-align:center; padding:48px 24px;">
+          <div style="font-size:3rem; margin-bottom:12px;">🔄</div>
+          <h3 style="color:#243322; margin:0 0 8px 0;">Upload the Before and After files</h3>
+          <p style="color:#c57e1f; margin:0;">The Open PO difference is calculated automatically.</p>
         </div>
         """, unsafe_allow_html=True)

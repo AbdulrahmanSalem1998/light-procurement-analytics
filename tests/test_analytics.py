@@ -163,3 +163,26 @@ def test_po_summary_report_structure():
     assert cns["N7"].value == 1 and cns["AA7"].value == "SAR 100"
     # age of the open CNS PO on 12 Jul 2026 created 1 Jan 2026 = 192 days -> "> 6 Months"
     assert wb["Cleaned Data"].cell(row=2, column=wb["Cleaned Data"].max_column).value == "> 6 Months"
+
+
+def test_before_after_comparison():
+    from light.compare import compare_open_pos, to_comparison_excel
+    b = pd.DataFrame({"Purchase id": ["1", "2", "3", "4"], "Entity": ["A", "A", "B", "B"],
+                      "Sector": ["E&C Sector"] * 4, "PO status": ["Open order"] * 3 + ["Invoiced"],
+                      "Total Amount (SAR)": [100.0, 200.0, 300.0, 50.0]})
+    a = pd.DataFrame({"Purchase id": ["1", "2", "4", "5"], "Entity": ["A", "A", "B", "B"],
+                      "Sector": ["E&C Sector"] * 4,
+                      "PO status": ["Open order", "Invoiced", "Open order", "Open order"],
+                      "Total Amount (SAR)": [100.0, 200.0, 50.0, 70.0]})
+    r = compare_open_pos(b, a)
+    k = r["kpis"]
+    assert (k["open_before"], k["closed"], k["new"], k["open_after"], k["still_open"]) == (3, 2, 2, 3, 1)
+    assert dict(zip(r["closed"]["Purchase id"], r["closed"]["Outcome"])) == {
+        "2": "Closed (Invoiced)", "3": "Removed from report"}
+    assert dict(zip(r["new"]["Purchase id"], r["new"]["Outcome"])) == {
+        "4": "Re-opened / status change", "5": "New PO"}
+    assert k["spend_closed"] == 500.0 and k["spend_new"] == 120.0 and k["spend_change"] == -380.0
+    assert round(k["closure_rate"], 3) == 0.667
+    s = r["by_sector"].iloc[0]
+    assert (s["Open Before"], s["Closed"], s["New"], s["Open After"]) == (3, 2, 2, 3)
+    assert len(to_comparison_excel(r)) > 1000
