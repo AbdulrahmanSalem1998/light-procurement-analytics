@@ -140,20 +140,36 @@ def compare_open_pos(before: pd.DataFrame, after: pd.DataFrame, report_date=None
     def clean(d):
         return d.drop(columns=[c for c in ("_open", "_amt") if c in d.columns]).reset_index(drop=True)
 
-    return {"kpis": kpis, "years": years, "by_sector": by("Sector"), "by_entity": by("Entity"),
+    def keep(d):
+        d = d.drop(columns=[c for c in ("_open", "_amt") if c in d.columns]).reset_index(drop=True)
+        if "Year" not in d.columns and "Create Date" in d.columns:
+            d["Year"] = pd.to_datetime(d["Create Date"], errors="coerce").dt.year
+        return d
+
+    a_keep = keep(a)
+    if "Open PO Age Category" not in a_keep.columns and "Create Date" in a_keep.columns:
+        age = (pd.Timestamp(report_date or pd.Timestamp.today()).normalize()
+               - pd.to_datetime(a_keep["Create Date"], errors="coerce").dt.normalize()).dt.days
+        a_keep["Open PO Age Category"] = age.where(a_keep["PO status"].astype(str).str.strip().eq(OPEN)).map(
+            lambda d: None if pd.isna(d) else "≤ 1 Month" if d <= 30 else "1–3 Months" if d <= 90
+            else "3–6 Months" if d <= 180 else "> 6 Months")
+    return {"before_df": keep(b), "after_df": a_keep, "kpis": kpis, "years": years, "by_sector": by("Sector"), "by_entity": by("Entity"),
             "by_year": by("Year"), "sector_year": matrix("Sector"), "entity_year": matrix("Entity"),
             "closed": clean(closed), "new": clean(new), "still": clean(still)}
 
 
-# ── Excel report: same layout as the PO Summary Report's Executive Summary, Before vs After ─────
-GREEN, ORANGE, KH30, GREY, GR30 = "243322", "C57E1F", "D9DED9", "6E706E", "BDC1BC"
+# ── Excel report: PO Summary layout, Before vs After, every number a live Excel formula ─────────
+GREEN, ORANGE, KH30, GR30 = "243322", "C57E1F", "D9DED9", "BDC1BC"
 SECTOR_ROWS = [("CORPORATE", "Corporate"), ("E&C SECTOR", "E&C Sector"),
                ("INDUSTRIAL SECTOR", "Industrial Sector"), ("REAL ESTATE SECTOR", "Real Estate Sector"),
                ("SUPPORTING SERVICES SECTOR", "Supporting Services Sector")]
+BEFORE_SHEET, AFTER_SHEET = "Before Data", "After Data"
+NCOL = 21
 
 
 def to_comparison_excel(res: dict, before_label="Before", after_label="After", logo_path=None) -> bytes:
     from openpyxl.chart import BarChart, Reference
+    from openpyxl.chart.label import DataLabelList
     from openpyxl.chart.series import SeriesLabel
     from openpyxl.drawing.image import Image as XLImage
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -163,6 +179,35 @@ def to_comparison_excel(res: dict, before_label="Before", after_label="After", l
 
     k, years = res["kpis"], res["years"]
     y0, y2 = years[0], years[2]
+    bdf, adf = res["before_df"].copy(), res["after_df"].copy()
+    amt_b, amt_a = _amount_col(bdf), _amount_col(adf)
+
+    # helper columns computed by formulas inside the data sheets
+    cols_b, cols_a = list(bdf.columns), list(adf.columns)
+    bl = {c: L(i + 1) for i, c in enumerate(cols_b)}
+    al_ = {c: L(i + 1) for i, c in enumerate(cols_a)}
+    for need, cl in (("Entity", bl), ("Sector", bl), (KEY, bl), ("PO status", bl), ("Year", bl), (amt_b, bl)):
+        if need not in cl:
+            raise ValueError(f'Before file is missing the "{need}" column.')
+    for need, cl in (("Entity", al_), ("Sector", al_), (KEY, al_), ("PO status", al_), ("Year", al_), (amt_a, al_)):
+        if need not in cl:
+            raise ValueError(f'After file is missing the "{need}" column.')
+    aged_col = "Open PO Age Category" if "Open PO Age Category" in al_ else None
+    nb, na = len(bdf), len(adf)
+    b_stat_col, b_out_col = L(len(cols_b) + 1), L(len(cols_b) + 2)      # After Status, Outcome
+    a_stat_col, a_out_col = L(len(cols_a) + 1), L(len(cols_a) + 2)      # Before Status, Outcome
+
+    def B(c):
+        return f"'{BEFORE_SHEET}'!${bl[c]}:${bl[c]}"
+
+    def A(c):
+        return f"'{AFTER_SHEET}'!${al_[c]}:${al_[c]}"
+
+    B_OUT = f"'{BEFORE_SHEET}'!${b_out_col}:${b_out_col}"
+    A_OUT = f"'{AFTER_SHEET}'!${a_out_col}:${a_out_col}"
+    B_YEAR, B_STAT, B_AMT, B_ENT, B_SEC = B("Year"), B("PO status"), B(amt_b), B("Entity"), B("Sector")
+    A_YEAR, A_STAT, A_AMT, A_ENT, A_SEC = A("Year"), A("PO status"), A(amt_a), A("Entity"), A("Sector")
+    OPEN_ORDER = '"Open order"'
 
     def fill(c):
         return PatternFill(start_color=c, end_color=c, fill_type="solid")
@@ -173,7 +218,8 @@ def to_comparison_excel(res: dict, before_label="Before", after_label="After", l
     CEN = Alignment(horizontal="center", vertical="center", wrap_text=True)
     LEFT = Alignment(horizontal="left", vertical="center", indent=1)
     LINE = Border(bottom=Side(style="thin", color=KH30))
-    SIGN = "+#,##0;-#,##0;0"
+    SIGN, PCT, INT, SAR = "+#,##0;-#,##0;0", "0.0%", "#,##0", "#,##0\\ [$SAR]"
+    SAR_SIGN = "+#,##0\\ [$SAR];-#,##0\\ [$SAR];0\\ [$SAR]"
 
     out = BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as w:
@@ -182,8 +228,9 @@ def to_comparison_excel(res: dict, before_label="Before", after_label="After", l
             del w.book["Sheet"]
         ws.sheet_view.showGridLines = False
         ws.sheet_properties.tabColor = GREEN
-        for col, wd in zip("ABCDEFGHIJKLM", [44.8, 13, 21, 13, 21, 13, 21, 13, 21, 14, 21, 21, 21]):
-            ws.column_dimensions[col].width = wd
+        ws.column_dimensions["A"].width = 30
+        for i in range(2, NCOL + 1):
+            ws.column_dimensions[L(i)].width = 17
 
         def put(ref, value=None, font=None, bg=None, al=None, fmt=None, merge=None, border=None):
             if merge:
@@ -208,174 +255,211 @@ def to_comparison_excel(res: dict, before_label="Before", after_label="After", l
                     ws.cell(row=r, column=c).fill = fill(color)
 
         def bar(r, text):
-            put(f"A{r}", text, f(13, True), KH30, CEN, merge=f"A{r}:M{r}")
+            put(f"A{r}", text, f(13, True), KH30, CEN, merge=f"A{r}:{L(NCOL)}{r}")
             ws.row_dimensions[r].height = 26
 
-        # banner
-        paint(1, 4, 1, 13, GREEN)
+        # ── banner ──
+        paint(1, 4, 1, NCOL, GREEN)
         for r, h in {1: 6, 2: 36, 3: 24, 4: 8}.items():
             ws.row_dimensions[r].height = h
         ws.merge_cells("A2:A3")
         lg = logo_file(sector_theme("corporate"), True) or logo_path
         if lg:
             try:
-                img = XLImage(lg); img.width, img.height = 215, 82; img.anchor = "A1"; ws.add_image(img)
+                img = XLImage(lg); img.width, img.height = 200, 76; img.anchor = "A1"; ws.add_image(img)
             except Exception:
                 pass
         put("B2", "Open Purchase Order — Before vs After Report", f(20, True, "FFFFFF"), GREEN,
-            Alignment(horizontal="center", vertical="center"), merge="B2:K2")
+            Alignment(horizontal="left", vertical="center", indent=2), merge=f"B2:{L(NCOL)}2")
         put("B3", f"{before_label}  →  {after_label}", f(12, True, ORANGE), GREEN,
-            Alignment(horizontal="center", vertical="center"), merge="B3:K3")
+            Alignment(horizontal="left", vertical="center", indent=2), merge=f"B3:{L(NCOL)}3")
+        put("A6", "  OPEN PO — BEFORE vs AFTER (CLOSED, NEW, STILL OPEN) · all figures are live formulas over the "
+                  "Before Data / After Data sheets", f(12, True, ORANGE), GREEN, CEN, merge=f"A6:{L(NCOL)}6")
+        ws.row_dimensions[6].height = 24
+        put("A7", "Closure % = Closed ÷ Open PO Before   ·   Net % = (After − Before) ÷ Before",
+            f(10, True), KH30, CEN, merge=f"A7:{L(NCOL)}7")
+        ws.row_dimensions[7].height = 22
 
-        put("A6", f"  OPEN PO — BEFORE vs AFTER (OPENED, CLOSED, NEW)", f(14, True, ORANGE), GREEN, CEN, merge="A6:M6")
-        ws.row_dimensions[6].height = 22
-        put("A7", f"BEFORE  {before_label}   →   AFTER  {after_label}", f(11, True), KH30, CEN)
-        ws.row_dimensions[7].height = 26
-        paint(8, 12, 1, 13, GREEN)
+        # ── ① table by year (built first; the KPI strip links to its total row) ──
+        r0 = 15
+        first = r0 + 2
+        tr = first + 3
+        # KPI strip rows 8-12 linked to the year-table totals
+        paint(8, 12, 1, NCOL, GREEN)
         for r in range(8, 13):
             ws.row_dimensions[r].height = 30
-        M = lambda v: f"SAR {v:,.0f}"
-        blocks = [
-            ("A", None, "OPEN POs", "BEFORE", k["open_before"], "Open PO Spend — Before", k["spend_before"], "FFFFFF"),
-            ("B", "C", "CLOSED", "Closed POs", k["closed"], "Closed PO Spend", k["spend_closed"], "DCEECE"),
-            ("D", "E", "NEW", "New Open POs", k["new"], "New Open PO Spend", k["spend_new"], "E68C8C"),
-            ("F", "G", "OPEN POs", "AFTER", k["open_after"], "Open PO Spend — After", k["spend_after"], "FFFFFF"),
-            ("H", "I", "NET CHANGE", "After − Before", k["net_change"], "Spend Change", k["spend_change"], ORANGE),
-            ("J", "K", "RATES", "Closure Rate", k["closure_rate"], "Still Open", k["still_open"], "DCEECE"),
-            ("L", "M", "AGED > 6 MONTHS", "Open PO > 6 Months (After)", k["aged_after"],
-             "Open PO Spend > 6 Months", k["aged_spend_after"], "E68C8C"),
+        aged_cnt = (f'=COUNTIFS({A("Open PO Age Category")},"=> 6 Months",{A_STAT},{OPEN_ORDER})' if aged_col else 0)
+        aged_sp = (f'=SUMIFS({A_AMT},{A("Open PO Age Category")},"=> 6 Months",{A_STAT},{OPEN_ORDER})' if aged_col else 0)
+        strip = [
+            (1, 2, "OPEN POs", "BEFORE", f"=B{tr}", "Open PO Spend — Before", f"=C{tr}", "FFFFFF", INT, SAR),
+            (3, 4, "CLOSED", "Closed POs", f"=D{tr}", "Closed PO Spend", f"=E{tr}", "DCEECE", INT, SAR),
+            (5, 6, "CLOSURE RATE", "Closed ÷ Open Before", f"=F{tr}", "Spend closed %", f"=G{tr}", "DCEECE", PCT, PCT),
+            (7, 8, "NEW", "New Open POs", f"=H{tr}", "New Open PO Spend", f"=I{tr}", "E68C8C", INT, SAR),
+            (9, 10, "OPEN POs", "AFTER", f"=J{tr}", "Open PO Spend — After", f"=K{tr}", "FFFFFF", INT, SAR),
+            (11, 13, "NET CHANGE", "After − Before", f"=L{tr}", "Spend Change", f"=N{tr}", ORANGE, SIGN, SAR_SIGN),
+            (14, 16, "STILL OPEN", "Open in both files", f"=B{tr}-D{tr}", "Still open %", f"=IFERROR((B{tr}-D{tr})/B{tr},0)", "DCEECE", INT, PCT),
+            (17, 21, "AGED > 6 MONTHS", "Open PO > 6 Months (After)", aged_cnt, "Open PO Spend > 6 Months", aged_sp, "E68C8C", INT, SAR),
         ]
-        for a, b, l1, l2, v1, l3, v2, vc in blocks:
+        for c1, c2, l1, l2, v1, l3, v2, vc, nf1, nf2 in strip:
             for r in range(8, 13):
-                if b:
-                    ws.merge_cells(f"{a}{r}:{b}{r}")
-            al = Alignment(horizontal="left", vertical="center")
-            rate = a == "J"
+                if c2 > c1:
+                    ws.merge_cells(start_row=r, start_column=c1, end_row=r, end_column=c2)
+            a = L(c1)
+            al = Alignment(horizontal="left", vertical="center", indent=1)
             put(f"{a}8", l1, f(12, True, "FFFFFF"), GREEN, al)
             put(f"{a}9", l2, f(10, True, GR30), GREEN, al)
-            put(f"{a}10", v1, f(16, True, vc), GREEN, al, "0.0%" if rate else (SIGN if a == "H" else "#,##0"))
+            put(f"{a}10", v1, f(16, True, vc), GREEN, al, nf1)
             put(f"{a}11", l3, f(10, True, GR30), GREEN, al)
-            put(f"{a}12", v2, f(11, True, ORANGE if not rate else "FFFFFF"), GREEN, al,
-                "#,##0" if rate else ('[$SAR]\\ +#,##0;[$SAR]\\ -#,##0' if a == "H" else "[$SAR]\\ #,##0"))
+            put(f"{a}12", v2, f(11, True, ORANGE if nf2 in (SAR, SAR_SIGN) else "FFFFFF"), GREEN, al, nf2)
 
-        # ① by year
-        r0 = 14
         bar(r0, "①  OPEN PO — BEFORE vs AFTER BY YEAR")
-        hdr = ["Year", "Open PO Before", "Open PO Spend Before (SAR)", "Closed", "Closed Spend (SAR)", "New",
-               "New Spend (SAR)", "Open PO After", "Open PO Spend After (SAR)", "Net Change",
-               "Spend Change (SAR)", "Closure Rate", "% of Open After"]
-        ws.row_dimensions[r0 + 1].height = 32
+        hdr = ["Year", "Open PO Before", "Open PO Spend Before (SAR)", "Closed", "Closed Spend (SAR)",
+               "Closure % (count)", "Closure % (spend)", "New", "New Spend (SAR)", "Open PO After",
+               "Open PO Spend After (SAR)", "Net Change", "Net Change %", "Spend Change (SAR)", "% of Open After"]
+        ws.row_dimensions[r0 + 1].height = 34
         for i, h in enumerate(hdr, 1):
             put(f"{L(i)}{r0 + 1}", h, f(11, True, "FFFFFF"), GREEN, CEN)
-        yt = res["by_year"].set_index("Year") if not res["by_year"].empty else pd.DataFrame()
-        first = r0 + 2
         for n, y in enumerate(years):
             r = first + n
             ws.row_dimensions[r].height = 18
-            row = yt.loc[str(y)] if str(y) in yt.index else None
-            g = (lambda c: 0 if row is None else row[c])
-            vals = [y, g("Open Before"), g("Spend Before"), g("Closed"), g("Spend Closed"), g("New"), g("Spend New"),
-                    g("Open After"), g("Spend After"), g("Net Change"), g("Spend Change"), g("Closure Rate"),
-                    f"=IFERROR(H{r}/$H${first + 3},0)"]
-            fm = [None, "#,##0", "#,##0\\ [$SAR]", "#,##0", "#,##0\\ [$SAR]", "#,##0", "#,##0\\ [$SAR]", "#,##0",
-                  "#,##0\\ [$SAR]", SIGN, SIGN + "\\ [$SAR]", "0.0%", "0.0%"]
-            for i, (v, nf) in enumerate(zip(vals, fm), 1):
-                put(f"{L(i)}{r}", v, f(10, i == 1 or i in (3, 5, 7, 9, 11)), "FFFFFF",
+            yc = f"$A{r}"
+            cells = [
+                (y, None),
+                (f"=COUNTIFS({B_YEAR},{yc},{B_STAT},{OPEN_ORDER})", INT),
+                (f"=SUMIFS({B_AMT},{B_YEAR},{yc},{B_STAT},{OPEN_ORDER})", SAR),
+                (f'=COUNTIFS({B_YEAR},{yc},{B_OUT},"Closed")', INT),
+                (f'=SUMIFS({B_AMT},{B_YEAR},{yc},{B_OUT},"Closed")', SAR),
+                (f"=IFERROR(D{r}/B{r},0)", PCT),
+                (f"=IFERROR(E{r}/C{r},0)", PCT),
+                (f'=COUNTIFS({A_YEAR},{yc},{A_OUT},"New")', INT),
+                (f'=SUMIFS({A_AMT},{A_YEAR},{yc},{A_OUT},"New")', SAR),
+                (f"=COUNTIFS({A_YEAR},{yc},{A_STAT},{OPEN_ORDER})", INT),
+                (f"=SUMIFS({A_AMT},{A_YEAR},{yc},{A_STAT},{OPEN_ORDER})", SAR),
+                (f"=J{r}-B{r}", SIGN),
+                (f"=IFERROR(L{r}/B{r},0)", PCT),
+                (f"=K{r}-C{r}", SAR_SIGN),
+                (f"=IFERROR(J{r}/$J${tr},0)", PCT),
+            ]
+            for i, (v, nf) in enumerate(cells, 1):
+                put(f"{L(i)}{r}", v, f(10, i == 1 or nf in (SAR, SAR_SIGN)), "FFFFFF",
                     LEFT if i == 1 else CEN, nf, border=LINE)
-        tr = first + 3
         ws.row_dimensions[tr].height = 22
         put(f"A{tr}", "TOTAL", f(11, True, "FFFFFF"), GREEN, LEFT)
-        for i in range(2, 12):
+        for i in range(2, 16):
             col = L(i)
-            spend = i in (3, 5, 7, 9, 11)
-            put(f"{col}{tr}", f"=SUM({col}{first}:{col}{first + 2})", f(11, True, ORANGE if spend else "FFFFFF"),
-                GREEN, CEN, ("#,##0\\ [$SAR]" if spend else "#,##0") if i != 10 else SIGN)
-        put(f"L{tr}", f"=IFERROR(D{tr}/B{tr},0)", f(11, True, "FFFFFF"), GREEN, CEN, "0.0%")
-        put(f"M{tr}", f"=IFERROR(H{tr}/$H${tr},0)", f(11, True, "FFFFFF"), GREEN, CEN, "0.0%")
+            if i == 6:
+                v = f"=IFERROR(D{tr}/B{tr},0)"
+            elif i == 7:
+                v = f"=IFERROR(E{tr}/C{tr},0)"
+            elif i == 13:
+                v = f"=IFERROR(L{tr}/B{tr},0)"
+            elif i == 15:
+                v = f"=IFERROR(J{tr}/$J${tr},0)"
+            else:
+                v = f"=SUM({col}{first}:{col}{first + 2})"
+            nf = (PCT if i in (6, 7, 13, 15) else SAR_SIGN if i == 14 else SIGN if i == 12
+                  else SAR if i in (3, 5, 9, 11) else INT)
+            put(f"{col}{tr}", v, f(11, True, ORANGE if nf in (SAR, SAR_SIGN) else "FFFFFF"), GREEN, CEN, nf)
 
-        # ② / ③ sector x year, entity x year: Before / After per year
-        def matrix(top, title, label, rows, data, swatch):
+        # ── ② / ③ sector x year and entity x year ──
+        def matrix(top, title, label, rows, ent_rng_b, ent_rng_a, swatch):
             bar(top, title)
             h1, h2 = top + 1, top + 2
             ws.row_dimensions[h1].height, ws.row_dimensions[h2].height = 24, 32
-            paint(h1, h2, 1, 13, GREEN)
+            paint(h1, h2, 1, NCOL, GREEN)
             ws.merge_cells(f"A{h1}:A{h2}")
             put(f"A{h1}", label, f(11, True, "FFFFFF"), GREEN, CEN)
+            sub = ["Before", "Closed", "Closed %", "After"]
             for n, y in enumerate(years):
-                c1 = 2 + 2 * n
-                put(f"{L(c1)}{h1}", y, f(11, True, "FFFFFF"), GREEN, CEN, merge=f"{L(c1)}{h1}:{L(c1 + 1)}{h1}")
-                put(f"{L(c1)}{h2}", "Before", f(11, True, "FFFFFF"), GREEN, CEN)
-                put(f"{L(c1 + 1)}{h2}", "After", f(11, True, "FFFFFF"), GREEN, CEN)
-            put(f"H{h1}", f"ALL YEARS ({y0}–{y2})", f(11, True, "FFFFFF"), GREEN, CEN, merge=f"H{h1}:J{h1}")
-            for c, t in (("H", "Before"), ("I", "After"), ("J", "Closed")):
-                put(f"{c}{h2}", t, f(11, True, "FFFFFF"), GREEN, CEN)
-            put(f"K{h1}", "Open PO Spend (SAR)", f(11, True, "FFFFFF"), GREEN, CEN, merge=f"K{h1}:M{h1}")
-            for c, t in (("K", "Before"), ("L", "After"), ("M", "Change")):
-                put(f"{c}{h2}", t, f(11, True, "FFFFFF"), GREEN, CEN)
+                c1 = 2 + 4 * n
+                put(f"{L(c1)}{h1}", y, f(11, True, "FFFFFF"), GREEN, CEN, merge=f"{L(c1)}{h1}:{L(c1 + 3)}{h1}")
+                for j, t in enumerate(sub):
+                    put(f"{L(c1 + j)}{h2}", t, f(11, True, "FFFFFF"), GREEN, CEN)
+            put(f"N{h1}", f"ALL YEARS ({y0}–{y2})", f(11, True, "FFFFFF"), GREEN, CEN, merge=f"N{h1}:R{h1}")
+            for j, t in enumerate(["Before", "Closed", "Closed %", "New", "After"]):
+                put(f"{L(14 + j)}{h2}", t, f(11, True, "FFFFFF"), GREEN, CEN)
+            put(f"S{h1}", "Open PO Spend (SAR)", f(11, True, "FFFFFF"), GREEN, CEN, merge=f"S{h1}:U{h1}")
+            for j, t in enumerate(["Before", "After", "Change"]):
+                put(f"{L(19 + j)}{h2}", t, f(11, True, "FFFFFF"), GREEN, CEN)
             fr = h2 + 1
-            d = data.set_index(label) if not data.empty else pd.DataFrame()
             for n, (shown, key) in enumerate(rows):
                 r = fr + n
                 ws.row_dimensions[r].height = 18
                 put(f"A{r}", shown, f(10, True, "FFFFFF"), swatch(key), LEFT)
-                x = d.loc[key] if key in d.index else None
-                g = (lambda c: 0 if x is None else x[c])
+                kc = f'"{key}"'
                 for m, y in enumerate(years):
-                    c1 = 2 + 2 * m
-                    put(f"{L(c1)}{r}", g(f"B{y}"), f(), "FFFFFF", CEN, "#,##0", border=LINE)
-                    put(f"{L(c1 + 1)}{r}", g(f"A{y}"), f(), "FFFFFF", CEN, "#,##0", border=LINE)
-                put(f"H{r}", f"=B{r}+D{r}+F{r}", f(10, True), "FFFFFF", CEN, "#,##0", border=LINE)
-                put(f"I{r}", f"=C{r}+E{r}+G{r}", f(10, True), "FFFFFF", CEN, "#,##0", border=LINE)
-                put(f"J{r}", g("Closed"), f(), "FFFFFF", CEN, "#,##0", border=LINE)
-                put(f"K{r}", g("Spend Before"), f(), "FFFFFF", CEN, "#,##0", border=LINE)
-                put(f"L{r}", g("Spend After"), f(), "FFFFFF", CEN, "#,##0", border=LINE)
-                put(f"M{r}", f"=L{r}-K{r}", f(10, True), "FFFFFF", CEN, SIGN, border=LINE)
+                    c1 = 2 + 4 * m
+                    yc = f"{L(c1)}${h1}"
+                    put(f"{L(c1)}{r}", f"=COUNTIFS({ent_rng_b},{kc},{B_YEAR},{yc},{B_STAT},{OPEN_ORDER})", f(), "FFFFFF", CEN, INT, border=LINE)
+                    put(f"{L(c1 + 1)}{r}", f'=COUNTIFS({ent_rng_b},{kc},{B_YEAR},{yc},{B_OUT},"Closed")', f(), "FFFFFF", CEN, INT, border=LINE)
+                    put(f"{L(c1 + 2)}{r}", f"=IFERROR({L(c1 + 1)}{r}/{L(c1)}{r},0)", f(), "FFFFFF", CEN, PCT, border=LINE)
+                    put(f"{L(c1 + 3)}{r}", f"=COUNTIFS({ent_rng_a},{kc},{A_YEAR},{yc},{A_STAT},{OPEN_ORDER})", f(), "FFFFFF", CEN, INT, border=LINE)
+                put(f"N{r}", f"=B{r}+F{r}+J{r}", f(10, True), "FFFFFF", CEN, INT, border=LINE)
+                put(f"O{r}", f"=C{r}+G{r}+K{r}", f(10, True), "FFFFFF", CEN, INT, border=LINE)
+                put(f"P{r}", f"=IFERROR(O{r}/N{r},0)", f(10, True), "FFFFFF", CEN, PCT, border=LINE)
+                newf = "+".join(f'COUNTIFS({ent_rng_a},{kc},{A_YEAR},{L(2 + 4 * m)}${h1},{A_OUT},"New")' for m in range(3))
+                put(f"Q{r}", "=" + newf, f(10, True), "FFFFFF", CEN, INT, border=LINE)
+                put(f"R{r}", f"=E{r}+I{r}+M{r}", f(10, True), "FFFFFF", CEN, INT, border=LINE)
+                spb = "+".join(f"SUMIFS({B_AMT},{ent_rng_b},{kc},{B_YEAR},{L(2 + 4 * m)}${h1},{B_STAT},{OPEN_ORDER})" for m in range(3))
+                spa = "+".join(f"SUMIFS({A_AMT},{ent_rng_a},{kc},{A_YEAR},{L(2 + 4 * m)}${h1},{A_STAT},{OPEN_ORDER})" for m in range(3))
+                put(f"S{r}", "=" + spb, f(), "FFFFFF", CEN, INT, border=LINE)
+                put(f"T{r}", "=" + spa, f(), "FFFFFF", CEN, INT, border=LINE)
+                put(f"U{r}", f"=T{r}-S{r}", f(10, True), "FFFFFF", CEN, SIGN, border=LINE)
             lr = fr + len(rows) - 1
             tot = lr + 1
             ws.row_dimensions[tot].height = 22
             put(f"A{tot}", "TOTAL", f(11, True, "FFFFFF"), GREEN, LEFT)
-            for i in range(2, 14):
+            for i in range(2, NCOL + 1):
                 col = L(i)
-                put(f"{col}{tot}", f"=SUM({col}{fr}:{col}{lr})", f(11, True, ORANGE if i >= 11 else "FFFFFF"),
-                    GREEN, CEN, SIGN if i == 13 else "#,##0")
+                pct = i in [4 + 4 * m for m in range(3)] or i == 16
+                if i in [4 + 4 * m for m in range(3)]:
+                    v = f"=IFERROR({L(i - 1)}{tot}/{L(i - 2)}{tot},0)"
+                elif i == 16:
+                    v = f"=IFERROR(O{tot}/N{tot},0)"
+                else:
+                    v = f"=SUM({col}{fr}:{col}{lr})"
+                put(f"{col}{tot}", v, f(11, True, ORANGE if i >= 19 else "FFFFFF"), GREEN, CEN,
+                    PCT if pct else SIGN if i == 21 else INT)
             return fr, lr, tot
 
         sw = {v: SECTOR_THEMES[v.lower()]["swatch"] for _, v in SECTOR_ROWS}
         s_top = tr + 2
         s_fr, s_lr, s_tot = matrix(s_top, "②  OPEN PO BY SECTOR × YEAR — BEFORE vs AFTER", "Sector", SECTOR_ROWS,
-                                   res["sector_year"], lambda key: sw.get(key, GREEN))
-        ent_list = sorted(res["entity_year"]["Entity"].tolist()) if not res["entity_year"].empty else []
+                                   B_SEC, A_SEC, lambda key: sw.get(key, GREEN))
+        ent_list = sorted(set(bdf["Entity"].dropna().astype(str)) | set(adf["Entity"].dropna().astype(str)))
         ent_sector = {}
-        for src in (res["closed"], res["new"], res["still"]):
-            if "Entity" in src.columns and "Sector" in src.columns:
-                for e, sct in src[["Entity", "Sector"]].dropna().drop_duplicates("Entity").itertuples(index=False):
-                    ent_sector.setdefault(str(e), sct)
+        for src in (bdf, adf):
+            for e, sct in src[["Entity", "Sector"]].dropna().drop_duplicates("Entity").itertuples(index=False):
+                ent_sector.setdefault(str(e), sct)
         e_top = s_tot + 2
         e_fr, e_lr, e_tot = matrix(e_top, "③  OPEN PO BY ENTITY × YEAR — BEFORE vs AFTER", "Entity",
-                                   [(e, e) for e in ent_list], res["entity_year"],
+                                   [(e, e) for e in ent_list], B_ENT, A_ENT,
                                    lambda key: sector_theme(ent_sector.get(key, ""))["swatch"])
 
-        # ④ charts (widths match the columns they sit in, so they never overlap)
+        # ── ④ charts: sized from the real column widths so they never overlap ──
         c_top = e_tot + 2
         bar(c_top, f"④  OPEN PO CHARTS — BEFORE vs AFTER ({y0} TO {y2})")
 
-        def chart(title, data_cols, cats, anchor, w, h, names, colors, labels=True, min_row=None, max_row=None, fmt=None):
+        def span_cm(c1, c2):
+            units = [30 if c == 1 else 17 for c in range(c1, c2 + 1)]
+            return sum(u * 7 + 5 for u in units) / 37.8 - 0.4
+
+        def chart(title, ser_cols, cat_rows, anchor, wcm, hcm, rows, labels, fmt=None, names=("Before", "After")):
             ch = BarChart()
             ch.type, ch.grouping = "col", "clustered"
-            for col in data_cols:
-                ch.add_data(Reference(ws, min_col=col, min_row=min_row, max_row=max_row), titles_from_data=False)
-            ch.set_categories(Reference(ws, min_col=1, min_row=cats[0], max_row=cats[1]))
-            for s_, nm, colr in zip(ch.series, names, colors):
+            for col in ser_cols:
+                ch.add_data(Reference(ws, min_col=col, min_row=rows[0], max_row=rows[1]), titles_from_data=False)
+            ch.set_categories(Reference(ws, min_col=1, min_row=cat_rows[0], max_row=cat_rows[1]))
+            for s_, nm, colr in zip(ch.series, names, ("889985", ORANGE)):
                 s_.tx = SeriesLabel(v=nm)
                 s_.graphicalProperties.solidFill = colr
                 s_.graphicalProperties.line.solidFill = colr
                 if labels:
-                    from openpyxl.chart.label import DataLabelList
                     s_.dLbls = DataLabelList()
                     s_.dLbls.showVal = True
                     s_.dLbls.showSerName = s_.dLbls.showCatName = s_.dLbls.showLegendKey = False
             ch.title = title
-            ch.width, ch.height = w, h
+            ch.width, ch.height = wcm, hcm
             ch.legend.position = "b"
             ch.x_axis.delete = ch.y_axis.delete = False
             if fmt:
@@ -383,16 +467,44 @@ def to_comparison_excel(res: dict, before_label="Before", after_label="After", l
             ws.add_chart(ch, anchor)
 
         cr = c_top + 1
-        chart("OPEN PO — BEFORE vs AFTER BY YEAR", [2, 8], (first, first + 2), f"A{cr}", 14.2, 8.2,
-              ["Before", "After"], ["889985", ORANGE], True, first, first + 2)
-        chart("OPEN PO SPEND — BEFORE vs AFTER (SAR M)", [3, 9], (first, first + 2), f"D{cr}", 15.0, 8.2,
-              ["Before", "After"], ["889985", ORANGE], False, first, first + 2, '0,,"M"')
-        chart("OPEN PO BY SECTOR — BEFORE vs AFTER", [8, 9], (s_fr, s_lr), f"I{cr}", 18.8, 8.2,
-              ["Before", "After"], ["889985", ORANGE], True, s_fr, s_lr)
-        chart("OPEN PO BY ENTITY — BEFORE vs AFTER", [8, 9], (e_fr, e_lr), f"A{cr + 17}", 48.5, 10,
-              ["Before", "After"], ["889985", ORANGE], False, e_fr, e_lr)
+        yr = (first, first + 2)
+        chart("OPEN PO — BEFORE vs AFTER BY YEAR", [2, 10], yr, f"A{cr}", span_cm(1, 4), 8.2, yr, True)
+        chart("OPEN PO SPEND — BEFORE vs AFTER (SAR M)", [3, 11], yr, f"E{cr}", span_cm(5, 10), 8.2, yr, False, '0,,"M"')
+        chart("OPEN PO BY SECTOR — BEFORE vs AFTER", [14, 18], (s_fr, s_lr), f"K{cr}", span_cm(11, 21), 8.2, (s_fr, s_lr), True)
+        chart("OPEN PO BY ENTITY — BEFORE vs AFTER", [14, 18], (e_fr, e_lr), f"A{cr + 17}", span_cm(1, 21), 10, (e_fr, e_lr), False)
 
-        # detail sheets
+        # ── data sheets with the match formulas ──
+        def data_sheet(name, df, cols, stat_col, out_col, other, other_key_col, other_stat_col, stat_hdr, mode):
+            df.to_excel(w, index=False, sheet_name=name)
+            s = w.sheets[name]
+            n = len(df)
+            s.freeze_panes = "A2"
+            hdr_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+            for cell in s[1]:
+                cell.fill, cell.font = fill(GREEN), hdr_font
+            s[f"{stat_col}1"], s[f"{out_col}1"] = stat_hdr, "Outcome"
+            for c in (stat_col, out_col):
+                s[f"{c}1"].fill, s[f"{c}1"].font = fill(ORANGE), hdr_font
+            key_l = L(cols.index(KEY) + 1)
+            pstat_l = L(cols.index("PO status") + 1)
+            for r in range(2, n + 2):
+                s[f"{stat_col}{r}"] = (f'=IFERROR(INDEX(\'{other}\'!${other_stat_col}:${other_stat_col},'
+                                       f'MATCH(${key_l}{r},\'{other}\'!${other_key_col}:${other_key_col},0)),"Not in {other.split()[0]}")')
+                if mode == "before":
+                    s[f"{out_col}{r}"] = (f'=IF(${pstat_l}{r}="Open order",IF(${stat_col}{r}="Open order","Still open","Closed"),"")')
+                else:
+                    s[f"{out_col}{r}"] = (f'=IF(${pstat_l}{r}="Open order",IF(${stat_col}{r}="Open order","Still open","New"),"")')
+            for i, c in enumerate(cols, 1):
+                s.column_dimensions[L(i)].width = min(max(len(str(c)) + 4, 14), 40)
+            s.column_dimensions[stat_col].width = s.column_dimensions[out_col].width = 18
+            s.auto_filter.ref = f"A1:{out_col}{n + 1}"
+
+        data_sheet(BEFORE_SHEET, bdf, cols_b, b_stat_col, b_out_col, AFTER_SHEET, al_[KEY],
+                   al_["PO status"], "After Status", "before")
+        data_sheet(AFTER_SHEET, adf, cols_a, a_stat_col, a_out_col, BEFORE_SHEET, bl[KEY],
+                   bl["PO status"], "Before Status", "after")
+
+        # static snapshot lists
         for name, key, color in (("Closed POs", "closed", "3B6D11"), ("New POs", "new", "A32D2D"),
                                  ("Still Open", "still", GREEN)):
             df = res[key]
@@ -406,7 +518,10 @@ def to_comparison_excel(res: dict, before_label="Before", after_label="After", l
             for cell in s[1]:
                 cell.fill, cell.font = fill(GREEN), Font(name="Calibri", size=11, bold=True, color="FFFFFF")
             for i, col in enumerate(df.columns, 1):
-                n = df[col].astype(str).str.len().head(300).max() if len(df) else 12
-                s.column_dimensions[L(i)].width = min(max(len(str(col)) + 4, n + 2, 12), 50)
+                n_ = df[col].astype(str).str.len().head(300).max() if len(df) else 12
+                s.column_dimensions[L(i)].width = min(max(len(str(col)) + 4, n_ + 2, 12), 50)
+        order = ["Before vs After", "Closed POs", "New POs", "Still Open", BEFORE_SHEET, AFTER_SHEET]
+        w.book._sheets = [w.book[n] for n in order]
         w.book.active = 0
+        w.book.calculation.fullCalcOnLoad = True
     return out.getvalue()

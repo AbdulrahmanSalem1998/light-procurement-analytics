@@ -168,10 +168,10 @@ def test_po_summary_report_structure():
 def test_before_after_comparison():
     from light.compare import compare_open_pos, to_comparison_excel
     b = pd.DataFrame({"Purchase id": ["1", "2", "3", "4"], "Entity": ["A", "A", "B", "B"],
-                      "Sector": ["E&C Sector"] * 4, "PO status": ["Open order"] * 3 + ["Invoiced"],
+                      "Sector": ["E&C Sector"] * 4, "PO status": ["Open order"] * 3 + ["Invoiced"], "Year": [2026] * 4,
                       "Total Amount (SAR)": [100.0, 200.0, 300.0, 50.0]})
     a = pd.DataFrame({"Purchase id": ["1", "2", "4", "5"], "Entity": ["A", "A", "B", "B"],
-                      "Sector": ["E&C Sector"] * 4,
+                      "Sector": ["E&C Sector"] * 4, "Year": [2026] * 4,
                       "PO status": ["Open order", "Invoiced", "Open order", "Open order"],
                       "Total Amount (SAR)": [100.0, 200.0, 50.0, 70.0]})
     r = compare_open_pos(b, a)
@@ -187,7 +187,8 @@ def test_before_after_comparison():
     assert (s["Open Before"], s["Closed"], s["New"], s["Open After"]) == (3, 2, 2, 3)
     import io, openpyxl
     wb = openpyxl.load_workbook(io.BytesIO(to_comparison_excel(r, "before", "after")))
-    assert wb.sheetnames == ["Before vs After", "Closed POs", "New POs", "Still Open"]
+    assert wb.sheetnames == ["Before vs After", "Closed POs", "New POs", "Still Open", "Before Data", "After Data"]
     ws = wb["Before vs After"]
-    assert ws["A10"].value == 3 and ws["B10"].value == 2 and ws["D10"].value == 2 and ws["F10"].value == 3
+    assert str(ws["A10"].value).startswith("=B") and "COUNTIFS('Before Data'!" in str(ws["B17"].value)
+    assert wb["Before Data"]["G2"].value.startswith("=IFERROR(INDEX('After Data'!")
     assert len(ws._charts) == 4
