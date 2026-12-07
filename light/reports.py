@@ -13,6 +13,7 @@ from io import BytesIO
 import pandas as pd
 
 from .config import LOGO_PATH
+from .branding import sector_theme, theme_by_dark, logo_file
 
 
 def closure_month_options(n_months: int = 18, start=None) -> list[str]:
@@ -126,7 +127,7 @@ def to_open_po_excel(df, logo_path=None):
         open_df["Comment"] = ""
 
     hdr_fill  = PatternFill(start_color="243322", end_color="243322", fill_type="solid")
-    hdr_font  = Font(color="FFFFFF", bold=True, name="Calibri", size=11)
+    hdr_font  = Font(color="FFFFFF", bold=True, name="Arial", size=11)
     hdr_align = Alignment(horizontal="left", vertical="center")
     data_align = Alignment(horizontal="left", vertical="center")
     no_border = Border()
@@ -160,31 +161,24 @@ def to_open_po_excel(df, logo_path=None):
             ws.merge_cells(f"C3:{last_merge_col}3")
             ws.merge_cells(f"A4:{last_merge_col}4")
 
-            sec_colors_hdr = {
-                "e&c sector":                 "1A4449",
-                "industrial sector":          "DC8436",
-                "supporting services sector": "8E1717",
-                "real estate sector":         "00303F",
-                "corporate":                  "243322",
-            }
-            if "Sector" in sheet_df.columns and len(sheet_df) > 0:
-                sec_key = str(sheet_df["Sector"].iloc[0]).strip().lower()
-                hdr_color = sec_colors_hdr.get(sec_key, "243322")
-            else:
-                hdr_color = "243322"
-            banner_fill = PatternFill(start_color=hdr_color, end_color=hdr_color, fill_type="solid")
-            for row_num in range(1, 6):
+            sec_val = sheet_df["Sector"].iloc[0] if "Sector" in sheet_df.columns and len(sheet_df) > 0 else ""
+            theme = sector_theme(sec_val)
+            WHITE_FILL = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+            ACCENT_FILL = PatternFill(start_color=theme["primary"], end_color=theme["primary"], fill_type="solid")
+            for row_num in range(1, 5):
                 for col_num in range(1, max(total_cols, 10) + 1):
-                    ws.cell(row=row_num, column=col_num).fill = banner_fill
+                    ws.cell(row=row_num, column=col_num).fill = WHITE_FILL
+            for col_num in range(1, max(total_cols, 10) + 1):      # sector accent bar under the header
+                ws.cell(row=5, column=col_num).fill = ACCENT_FILL
 
             title_cell = ws["C2"]
             title_cell.value = "Open PO Tracker"
-            title_cell.font  = Font(bold=True, size=20, color="FFFFFF", name="Calibri")
+            title_cell.font  = Font(bold=True, size=20, color=theme["dark"], name="Arial")
             title_cell.alignment = Alignment(horizontal="center", vertical="center")
 
             sub_cell = ws["C3"]
             sub_cell.value = f"Entity: {entity}   ·   Generated: {pd.Timestamp.today().strftime('%d %b %Y')}"
-            sub_cell.font  = Font(size=10, color="FFFFFF", bold=True, name="Calibri")
+            sub_cell.font  = Font(size=10, color=theme["grey"], bold=True, name="Arial")
             sub_cell.alignment = Alignment(horizontal="center", vertical="center")
 
             ws.row_dimensions[1].height = 8
@@ -193,19 +187,21 @@ def to_open_po_excel(df, logo_path=None):
             ws.row_dimensions[4].height = 8
             ws.row_dimensions[5].height = 6
 
-            if logo_path:
+            sheet_logo = logo_file(theme) or logo_path
+            if sheet_logo:
                 try:
-                    img = XLImage(logo_path)
+                    img = XLImage(sheet_logo)
                     img.height = 74
-                    img.width  = 180
+                    img.width  = 194
                     img.anchor = "A1"
                     ws.add_image(img)
                 except Exception:
                     pass
 
             header_row = 6
+            sheet_hdr_fill = PatternFill(start_color=theme["dark"], end_color=theme["dark"], fill_type="solid")
             for cell in ws[header_row]:
-                cell.fill      = hdr_fill
+                cell.fill      = sheet_hdr_fill
                 cell.font      = hdr_font
                 cell.alignment = hdr_align
 
@@ -302,16 +298,7 @@ def to_open_po_excel(df, logo_path=None):
             ws.freeze_panes = f"A{header_row+1}"
             ws.sheet_view.showGridLines = False
 
-            if "Sector" in sheet_df.columns and len(sheet_df) > 0:
-                sec_tab = str(sheet_df["Sector"].iloc[0]).strip().lower()
-                sec_colors_map = {
-                    "e&c sector":                 "1A4449",
-                    "industrial sector":          "DC8436",
-                    "supporting services sector": "8E1717",
-                    "real estate sector":         "00303F",
-                    "corporate":                  "243322",
-                }
-                ws.sheet_properties.tabColor = sec_colors_map.get(sec_tab, "243322")
+            ws.sheet_properties.tabColor = theme["primary"]
 
     return out.getvalue()
 
@@ -338,19 +325,13 @@ def to_summary_report_excel(df, logo_path=None, open_df=None, cleaned_data_df=No
     LIGHT_GRAY  = "F8F8F8"
     HDR_GRAY    = "2D4A3E"
 
-    SECTOR_COLORS = {
-        "e&c sector":                 "1A4449",
-        "industrial sector":          "DC8436",
-        "supporting services sector": "8E1717",
-        "real estate sector":         "00303F",
-        "corporate":                  "243322",
-    }
+    SECTOR_COLORS = {}   # sector colours now come from light/branding.py (official sector palettes)
     DEFAULT_SECTOR_COLOR = "243322"
 
     def get_sector_color(sector_name):
-        return SECTOR_COLORS.get(str(sector_name).strip().lower(), DEFAULT_SECTOR_COLOR)
+        return sector_theme(sector_name)["dark"]
 
-    CARD_COLORS = ["243322", "1A4449", "DC8436", "8E1717", "00303F", "889985"]
+    CARD_COLORS = ["243322", "1A4449", "0D1F37", "8E1717", "00303F", "889985"]
 
     STATUS_COLORS = {
         "confirmed":  ("243322", "EAF3DE", "3A6B55"),
@@ -368,38 +349,35 @@ def to_summary_report_excel(df, logo_path=None, open_df=None, cleaned_data_df=No
     hdr_align = Alignment(horizontal="left", vertical="center")
 
     def write_banner(ws, total_cols, title_text, subtitle_text, color=None):
+        """White header with the sector logo, title in the sector's dark colour, accent bar below."""
+        theme = theme_by_dark(color) if color else sector_theme("corporate")
         max_cols = max(total_cols, 10)
         last_col = get_column_letter(max_cols)
-        bg_color = color if color else DARK_GREEN
-
-        banner_fill = PatternFill(start_color=bg_color, end_color=bg_color, fill_type="solid")
+        white = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+        accent = PatternFill(start_color=theme["primary"], end_color=theme["primary"], fill_type="solid")
         for r in range(1, 5):
             for col_i in range(1, max_cols + 1):
-                ws.cell(row=r, column=col_i).fill = banner_fill
+                ws.cell(row=r, column=col_i).fill = white
+        for col_i in range(1, max_cols + 1):
+            ws.cell(row=5, column=col_i).fill = accent
 
         ws.merge_cells(f"A1:{last_col}1")
         ws.merge_cells(f"A4:{last_col}4")
-
-        logo_end_col = "B"
-        ws.merge_cells(f"A2:{logo_end_col}3")
+        ws.merge_cells("A2:B3")
         ws.merge_cells(f"C2:{last_col}2")
         ws.merge_cells(f"C3:{last_col}3")
 
         title_cell = ws["C2"]
         title_cell.value     = title_text
-        title_cell.font      = Font(bold=True, size=18, color=WHITE, name="Calibri")
+        title_cell.font      = Font(bold=True, size=18, color=theme["dark"], name="Arial")
         title_cell.alignment = Alignment(horizontal="center", vertical="bottom")
-        title_cell.fill      = banner_fill
+        title_cell.fill      = white
 
         sub_cell = ws["C3"]
         sub_cell.value     = subtitle_text
-        sub_cell.font      = Font(size=10, color=WHITE, bold=True, name="Calibri")
+        sub_cell.font      = Font(size=10, color=theme["grey"], bold=True, name="Arial")
         sub_cell.alignment = Alignment(horizontal="center", vertical="top")
-        sub_cell.fill      = banner_fill
-
-        for r in range(2, 4):
-            for col_i in range(1, 3):
-                ws.cell(row=r, column=col_i).fill = banner_fill
+        sub_cell.fill      = white
 
         ws.row_dimensions[1].height = 6
         ws.row_dimensions[2].height = 36
@@ -407,11 +385,12 @@ def to_summary_report_excel(df, logo_path=None, open_df=None, cleaned_data_df=No
         ws.row_dimensions[4].height = 6
         ws.row_dimensions[5].height = 6
 
-        if logo_path:
+        banner_logo = logo_file(theme) or logo_path
+        if banner_logo:
             try:
-                img = XLImage(logo_path)
+                img = XLImage(banner_logo)
                 img.height = 74
-                img.width  = 180
+                img.width  = 194
                 img.anchor = "A1"
                 ws.add_image(img)
             except Exception:
@@ -451,23 +430,34 @@ def to_summary_report_excel(df, logo_path=None, open_df=None, cleaned_data_df=No
         
         enh_row = 1
         
-        # Banner Header
+        # Banner Header: white, Group logo, accent bar
+        corp = sector_theme("corporate")
         for r in range(1, 5):
             for c in range(1, 25):
-                ws_enh.cell(row=r, column=c).fill = PatternFill(start_color=DARK_GREEN, end_color=DARK_GREEN, fill_type="solid")
-        
+                ws_enh.cell(row=r, column=c).fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+        for c in range(1, 25):
+            ws_enh.cell(row=5, column=c).fill = PatternFill(start_color=corp["primary"], end_color=corp["primary"], fill_type="solid")
+
         ws_enh.merge_cells("A1:X1")
-        ws_enh.merge_cells("A2:X4")
-        
-        title_enh = ws_enh["A2"]
+        ws_enh.merge_cells("C2:X4")
+
+        title_enh = ws_enh["C2"]
         title_enh.value = "Open PO Executive Summary Report (Multi-Year)"
-        title_enh.font = Font(bold=True, size=16, color=WHITE, name="Calibri")
+        title_enh.font = Font(bold=True, size=16, color=corp["dark"], name="Arial")
         title_enh.alignment = Alignment(horizontal="center", vertical="center")
-        
+
         ws_enh.row_dimensions[1].height = 8
         ws_enh.row_dimensions[2].height = 28
-        ws_enh.row_dimensions[3].height = 10
+        ws_enh.row_dimensions[3].height = 22
         ws_enh.row_dimensions[4].height = 8
+        ws_enh.row_dimensions[5].height = 6
+        _lg = logo_file(corp) or logo_path
+        if _lg:
+            try:
+                _img = XLImage(_lg); _img.height = 74; _img.width = 194; _img.anchor = "A1"
+                ws_enh.add_image(_img)
+            except Exception:
+                pass
         
         if logo_path:
             try:

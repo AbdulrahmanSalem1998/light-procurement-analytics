@@ -119,3 +119,23 @@ def test_unmapped_entities_and_category_coverage():
     assert bad.iloc[0]["Entity"] == "ZZZ" and bad.iloc[0]["Rows"] == 2
     cov = category_coverage(df).set_index("Year")
     assert cov.loc["2025", "Without category"] == 1 and cov.loc["2026", "% POs"] == 100.0
+
+
+def test_sector_branding_and_reports_use_sector_logo():
+    from light.branding import logo_file, sector_theme, theme_by_dark
+    for sec in ["Corporate", "E&C Sector", "Industrial Sector",
+                "Real Estate Sector", "Supporting Services Sector"]:
+        t = sector_theme(sec)
+        assert t["name"] == sec and logo_file(t) is not None
+        assert theme_by_dark(t["dark"])["name"] == sec
+    assert sector_theme("unknown")["name"] == "Corporate"
+
+    from light import reports
+    df = pd.DataFrame({"Entity": ["CNS", "ACR"], "Sector": ["E&C Sector", "Industrial Sector"],
+                       "PO status": ["Open order"] * 2, "Purchase id": ["a", "b"],
+                       "Total Amount (SAR)": [1.0, 2.0]})
+    import openpyxl, io
+    wb = openpyxl.load_workbook(io.BytesIO(reports.to_open_po_excel(df)))
+    assert wb["CNS"]["A6"].fill.start_color.rgb.endswith("1A4449")      # E&C dark teal
+    assert wb["ACR"]["A6"].fill.start_color.rgb.endswith("0D1F37")      # Industrial navy
+    assert wb["ACR"]["A5"].fill.start_color.rgb.endswith("DC8436")      # Industrial orange bar
