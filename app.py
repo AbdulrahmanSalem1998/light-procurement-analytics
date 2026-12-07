@@ -986,12 +986,18 @@ with tab_compare:
     with cb2:
         up_after = st.file_uploader("AFTER – cleaned data", type=["xlsx", "xls", "csv"], key="cmp_after")
 
+    cd1, cd2 = st.columns(2)
+    with cd1:
+        date_b = st.date_input("Before – report date", value=(pd.Timestamp.today() - pd.Timedelta(days=30)).date(), key="cmp_date_b")
+    with cd2:
+        date_a = st.date_input("After – report date", value=pd.Timestamp.today().date(), key="cmp_date_a")
+
     if up_before and up_after:
         try:
             with st.spinner("Comparing…"):
                 df_b = load_data(up_before.getvalue(), up_before.name)
                 df_a = load_data(up_after.getvalue(), up_after.name)
-                res = compare_open_pos(df_b, df_a)
+                res = compare_open_pos(df_b, df_a, report_date=date_a)
         except ValueError as e:
             st.error(str(e))
             res = None
@@ -1013,8 +1019,8 @@ with tab_compare:
             lbl_b = pd.Timestamp.today().strftime("%d %b %Y")
             st.download_button(
                 label="⬇️  Download Before vs After report (.xlsx)",
-                data=to_comparison_excel(res, before_label=up_before.name.rsplit(".", 1)[0],
-                                         after_label=up_after.name.rsplit(".", 1)[0]),
+                data=to_comparison_excel(res, before_label=f"{date_b.day}-{date_b.month}-{date_b.year}",
+                                         after_label=f"{date_a.day}-{date_a.month}-{date_a.year}"),
                 file_name=f"PO Before vs After_{pd.Timestamp.today():%Y-%m-%d}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 **STRETCH,

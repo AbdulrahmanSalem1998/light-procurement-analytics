@@ -185,4 +185,9 @@ def test_before_after_comparison():
     assert round(k["closure_rate"], 3) == 0.667
     s = r["by_sector"].iloc[0]
     assert (s["Open Before"], s["Closed"], s["New"], s["Open After"]) == (3, 2, 2, 3)
-    assert len(to_comparison_excel(r)) > 1000
+    import io, openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(to_comparison_excel(r, "before", "after")))
+    assert wb.sheetnames == ["Before vs After", "Closed POs", "New POs", "Still Open"]
+    ws = wb["Before vs After"]
+    assert ws["A10"].value == 3 and ws["B10"].value == 2 and ws["D10"].value == 2 and ws["F10"].value == 3
+    assert len(ws._charts) == 4
