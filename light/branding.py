@@ -11,17 +11,22 @@ from pathlib import Path
 LOGO_DIR = Path(__file__).resolve().parent.parent / "assets" / "logos"
 
 _CORPORATE = dict(name="Corporate", dark="243322", primary="C57E1F", tint="EEF1EE",
-                  grey="6E706E", logo="corporate.png")
+                  grey="6E706E", logo="corporate.png",
+                  banner="243322", accent="C57E1F", tab="243322", swatch="243322")
 SECTOR_THEMES = {
     "corporate": _CORPORATE,
     "e&c sector": dict(name="E&C Sector", dark="1A4449", primary="61A89C", tint="EFF7F6",
-                       grey="6E706E", logo="ec.png"),
+                       grey="6E706E", logo="ec.png",
+                       banner="1A4449", accent="61A89C", tab="61A89C", swatch="61A89C"),
     "industrial sector": dict(name="Industrial Sector", dark="0D1F37", primary="DC8436", tint="FAF4E8",
-                              grey="6E706E", logo="industrial.png"),
+                              grey="6E706E", logo="industrial.png",
+                              banner="0D1F37", accent="DC8436", tab="F0DEB8", swatch="C57E1F"),
     "supporting services sector": dict(name="Supporting Services Sector", dark="8E1717", primary="D8403F",
-                                       tint="F4F4F4", grey="6E706E", logo="supporting.png"),
+                                       tint="F4F4F4", grey="6E706E", logo="supporting.png",
+                                       banner="1D1717", accent="8E1717", tab="8E1717", swatch="8E1717"),
     "real estate sector": dict(name="Real Estate Sector", dark="00303F", primary="6DAABF", tint="E8F5F9",
-                               grey="6E706E", logo="realestate.png"),
+                               grey="6E706E", logo="realestate.png",
+                               banner="00303F", accent="6DAABF", tab="B4E1ED", swatch="6DAABF"),
 }
 
 
@@ -39,6 +44,10 @@ def theme_by_dark(hex_color) -> dict:
     return _CORPORATE
 
 
-def logo_file(theme: dict) -> str | None:
-    p = LOGO_DIR / theme["logo"]
+def logo_file(theme: dict, dark_bg: bool = False) -> str | None:
+    """Logo path; dark_bg=True gives the reversed version for dark banners."""
+    name = theme["logo"]
+    if dark_bg:
+        name = name.replace(".png", "_dark.png")
+    p = LOGO_DIR / name
     return str(p) if p.exists() else None

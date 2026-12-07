@@ -163,22 +163,19 @@ def to_open_po_excel(df, logo_path=None):
 
             sec_val = sheet_df["Sector"].iloc[0] if "Sector" in sheet_df.columns and len(sheet_df) > 0 else ""
             theme = sector_theme(sec_val)
-            WHITE_FILL = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
-            ACCENT_FILL = PatternFill(start_color=theme["primary"], end_color=theme["primary"], fill_type="solid")
-            for row_num in range(1, 5):
+            BANNER_FILL = PatternFill(start_color=theme["banner"], end_color=theme["banner"], fill_type="solid")
+            for row_num in range(1, 6):
                 for col_num in range(1, max(total_cols, 10) + 1):
-                    ws.cell(row=row_num, column=col_num).fill = WHITE_FILL
-            for col_num in range(1, max(total_cols, 10) + 1):      # sector accent bar under the header
-                ws.cell(row=5, column=col_num).fill = ACCENT_FILL
+                    ws.cell(row=row_num, column=col_num).fill = BANNER_FILL
 
             title_cell = ws["C2"]
             title_cell.value = "Open PO Tracker"
-            title_cell.font  = Font(bold=True, size=20, color=theme["dark"], name="Arial")
+            title_cell.font  = Font(bold=True, size=20, color="FFFFFF", name="Calibri")
             title_cell.alignment = Alignment(horizontal="center", vertical="center")
 
             sub_cell = ws["C3"]
             sub_cell.value = f"Entity: {entity}   ·   Generated: {pd.Timestamp.today().strftime('%d %b %Y')}"
-            sub_cell.font  = Font(size=10, color=theme["grey"], bold=True, name="Arial")
+            sub_cell.font  = Font(size=10, color="FFFFFF", bold=True, name="Calibri")
             sub_cell.alignment = Alignment(horizontal="center", vertical="center")
 
             ws.row_dimensions[1].height = 8
@@ -187,7 +184,7 @@ def to_open_po_excel(df, logo_path=None):
             ws.row_dimensions[4].height = 8
             ws.row_dimensions[5].height = 6
 
-            sheet_logo = logo_file(theme) or logo_path
+            sheet_logo = logo_file(theme, True) or logo_path
             if sheet_logo:
                 try:
                     img = XLImage(sheet_logo)
@@ -199,7 +196,7 @@ def to_open_po_excel(df, logo_path=None):
                     pass
 
             header_row = 6
-            sheet_hdr_fill = PatternFill(start_color=theme["dark"], end_color=theme["dark"], fill_type="solid")
+            sheet_hdr_fill = PatternFill(start_color=theme["accent"], end_color=theme["accent"], fill_type="solid")
             for cell in ws[header_row]:
                 cell.fill      = sheet_hdr_fill
                 cell.font      = hdr_font
@@ -298,7 +295,7 @@ def to_open_po_excel(df, logo_path=None):
             ws.freeze_panes = f"A{header_row+1}"
             ws.sheet_view.showGridLines = False
 
-            ws.sheet_properties.tabColor = theme["primary"]
+            ws.sheet_properties.tabColor = theme["tab"]
 
     return out.getvalue()
 

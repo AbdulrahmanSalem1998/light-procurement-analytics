@@ -24,7 +24,8 @@ from light.pipeline import (
     find_unmapped_entities,
     category_coverage,
 )
-from light.reports import to_excel_bytes, to_open_po_excel, to_summary_report_excel
+from light.po_summary import to_po_summary_excel
+from light.reports import to_excel_bytes, to_open_po_excel
 from light.theme import BRAND_SCALE, CSS, GREEN, KHAKI, ORANGE, PIE_COLORS, SECTOR_COLORS, style_fig
 
 st.set_page_config(
@@ -232,6 +233,26 @@ with tab_clean:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             **STRETCH,
         )
+
+        # One run: the finished PO Summary Report (Executive Summary + one tracker per entity/year)
+        st.markdown("---")
+        st.markdown('<div class="section-title">📈 PO Summary Report — one click</div>', unsafe_allow_html=True)
+        st.caption("Builds the full report from the cleaned data above: Executive Summary with charts, "
+                   "one Open PO tracker per entity and year (sector colours and logo), and the Cleaned Data sheet.")
+        rep_date = st.date_input("Report date (used for Open PO age)", value=pd.Timestamp.today().date(),
+                                 key="po_summary_date")
+        if st.button("Build PO Summary Report", key="build_po_summary", **STRETCH):
+            with st.spinner("Building the report… (about 20 seconds for a full year of data)"):
+                st.session_state["po_summary_bytes"] = to_po_summary_excel(cleaned_df, report_date=rep_date)
+                st.session_state["po_summary_name"] = f"PO Summary Report_{pd.Timestamp(rep_date):%Y-%m-%d}.xlsx"
+        if st.session_state.get("po_summary_bytes"):
+            st.download_button(
+                label="⬇️  Download PO Summary Report (.xlsx)",
+                data=st.session_state["po_summary_bytes"],
+                file_name=st.session_state["po_summary_name"],
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                **STRETCH,
+            )
 
 # ══════════════════════════════════════════════════════════════
 # TAB 2 – ANALYTICS DASHBOARD
@@ -924,7 +945,7 @@ with tab_summary:
                     if sel_months and "Month" in filtered_cleaned_data.columns:
                         filtered_cleaned_data = filtered_cleaned_data[filtered_cleaned_data["Month"].isin(sel_months)]
                     
-                    sum_bytes = to_summary_report_excel(filtered_full_export, open_df=open_export_df, cleaned_data_df=filtered_cleaned_data)
+                    sum_bytes = to_po_summary_excel(filtered_cleaned_data)
                 
                 st.download_button(
                     label=f"⬇️  Download PO Summary Report ({len(open_export_df):,} Open POs · {sheets_count + 2} Sheets · {len(filtered_full_export.columns)} Columns)",

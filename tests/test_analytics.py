@@ -136,6 +136,30 @@ def test_sector_branding_and_reports_use_sector_logo():
                        "Total Amount (SAR)": [1.0, 2.0]})
     import openpyxl, io
     wb = openpyxl.load_workbook(io.BytesIO(reports.to_open_po_excel(df)))
-    assert wb["CNS"]["A6"].fill.start_color.rgb.endswith("1A4449")      # E&C dark teal
-    assert wb["ACR"]["A6"].fill.start_color.rgb.endswith("0D1F37")      # Industrial navy
-    assert wb["ACR"]["A5"].fill.start_color.rgb.endswith("DC8436")      # Industrial orange bar
+    assert wb["CNS"]["A1"].fill.start_color.rgb.endswith("1A4449")      # E&C banner (dark teal)
+    assert wb["ACR"]["A1"].fill.start_color.rgb.endswith("0D1F37")      # Industrial banner (navy)
+    assert wb["ACR"]["A6"].fill.start_color.rgb.endswith("DC8436")      # Industrial table header (orange)
+
+
+def test_po_summary_report_structure():
+    import io
+    import openpyxl
+    from light.po_summary import to_po_summary_excel
+    df = pd.DataFrame({
+        "Entity": ["CNS", "CNS", "ACR"], "Sector": ["E&C Sector", "E&C Sector", "Industrial Sector"],
+        "Purchase id": ["a", "b", "c"], "Vendor name": ["v1", "v2", "v1"],
+        "Approval status": ["Confirmed", "Draft", "Approved"],
+        "PO status": ["Open order", "Invoiced", "Open order"],
+        "Create Date": pd.to_datetime(["2026-01-01", "2026-02-01", "2026-06-20"]),
+        "Year": [2026, 2026, 2026], "Total Amount (SAR)": [100.0, 50.0, 25.0]})
+    wb = openpyxl.load_workbook(io.BytesIO(to_po_summary_excel(df, report_date="2026-07-12")))
+    assert wb.sheetnames == ["Executive Summary", "ACR 2026", "CNS 2026", "Cleaned Data"]
+    ex = wb["Executive Summary"]
+    assert ex["A10"].value.startswith("=COUNTIFS('Cleaned Data'!")
+    assert len(ex._charts) == 4
+    cns = wb["CNS 2026"]
+    assert cns["A1"].fill.start_color.rgb.endswith("1A4449")      # E&C banner
+    assert cns["A19"].fill.start_color.rgb.endswith("61A89C")     # E&C table header
+    assert cns["N7"].value == 1 and cns["AA7"].value == "SAR 100"
+    # age of the open CNS PO on 12 Jul 2026 created 1 Jan 2026 = 192 days -> "> 6 Months"
+    assert wb["Cleaned Data"].cell(row=2, column=wb["Cleaned Data"].max_column).value == "> 6 Months"
