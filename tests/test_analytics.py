@@ -1,0 +1,121 @@
+import pandas as pd
+import pytest
+
+from light import analytics as a
+from light import pipeline as p
+
+
+# ── Pipeline fixes ────────────────────────────────────────────────
+def test_unknown_currency_is_blank_not_one_to_one():
+    raw = pd.DataFrame({"Entity": ["bld", "bld", "bld"], "Total amount": [100, 100, 100],
+                        "Currency": ["usd", "SAR", "INR"], "PO status": ["Open order"] * 3})
+    c = p.clean_dataframe(raw)
+    assert c["Total Amount (SAR)"].tolist()[:2] == [375.0, 100.0]       # case-insensitive USD
+    assert pd.isna(c["Total Amount (SAR)"].iloc[2])                       # INR: no silent 1:1
+    bad = p.find_unmapped_currencies(c)
+    assert bad.to_dict("records") == [{"Currency": "INR", "Rows": 1}]
+
+
+def test_recall_uses_one_complete_row_per_po():
+    main = pd.DataFrame({"PO Number": ["PO-1", "PO-2"],
+                         "Create Date": pd.to_datetime(["2026-01-04", "2026-01-04"])})
+    recall = pd.DataFrame({
+        "PO Number": ["PO-1", "PO-1", "PO-1"],
+        "Action Type": ["Request change", "Cancel", None],       # latest event has no type
+        "Action Date": pd.to_datetime(["2026-01-10", "2026-02-01", "2026-03-01"]),
+    })
+    r = p.add_recall_status(main, recall).set_index("PO Number")
+    assert r.loc["PO-1", "Recall Status"] == "Cancel"
+    assert r.loc["PO-1", "Action Date"] == pd.Timestamp("2026-02-01")   # date of the Cancel, not the blank event
+    assert r.loc["PO-2", "Recall Status"] == "Not recalled"
+
+
+def test_category_master_problem_reports_missing_file(tmp_path):
+    msg = p.category_master_problem(tmp_path / "nope.xlsx", "Categories")
+    assert msg and "not found" in msg
+    assert p.category_master_problem() is None            # bundled sample file works
+
+
+# ── Analytics helpers ─────────────────────────────────────────────
+@pytest.fixture
+def df():
+    return pd.DataFrame({
+        "Vendor name": ["A", "A", "B", "C", "D"],
+        "Total Amount (SAR)": [600.0, 200.0, 100.0, 50.0, 50.0],
+        "Create Date": pd.to_datetime(["2026-01-05", "2026-02-05", "2026-02-10", "2026-02-11", "2026-02-12"]),
+        "PO Category": ["Standard PO", "Direct PO", "Direct PO", "Standard PO", "Standard PO"],
+        "Currency": ["SAR", "SAR", "XYZ", "SAR", "SAR"],
+        "Main Category": ["IT", None, "IT", "IT", "IT"],
+        "PO Cycle Time": [5, 10, 40, 3, 60],
+    })
+
+
+def test_concentration_and_hhi(df):
+    c = a.concentration(df, "Total Amount (SAR)")
+    assert c["top_name"] == "A" and c["suppliers"] == 4
+    assert c["top1"] == pytest.approx(80.0)
+    # shares 0.8, .1, .05, .05 -> HHI = (.64+.01+.0025+.0025)*10000
+    assert c["hhi"] == pytest.approx(6550.0)
+    assert a.hhi_label(c["hhi"]) == "highly concentrated"
+
+
+def test_pareto_shares_use_total_not_top_n(df):
+    p2 = a.pareto(df, "Total Amount (SAR)", top=2)
+    assert p2["Share %"].tolist() == pytest.approx([80.0, 10.0])
+    assert p2["Cum %"].iloc[-1] == pytest.approx(90.0)
+
+
+def test_monthly_trend_mom(df):
+    t = a.monthly_trend(df, "Total Amount (SAR)")
+    assert t["Spend"].tolist() == [600.0, 400.0]
+    assert t["MoM Spend %"].iloc[-1] == pytest.approx(-33.333, abs=1e-2)
+
+
+def test_data_quality_flags(df):
+    dq = a.data_quality(df, "Total Amount (SAR)").set_index("Check")
+    assert dq.loc["Currency has no FX rate", "Rows"] == 1
+    assert dq.loc["No category mapped", "Rows"] == 1
+
+
+def test_filters_empty_means_all(df):
+    assert len(a.apply_filters(df, {"Vendor name": []})) == 5
+    assert len(a.apply_filters(df, {"Vendor name": ["A"], "PO Category": ["Direct PO"]})) == 1
+    assert len(a.apply_filters(df, {"Not a column": ["x"]})) == 5
+
+
+def test_single_po_suppliers(df):
+    assert a.single_po_suppliers(df) == (3, 4)
+
+
+def test_insights_cover_expected_topics(df):
+    amt = "Total Amount (SAR)"
+    ins = a.build_insights(df, amt, a.monthly_trend(df, amt), a.concentration(df, amt),
+                           a.data_quality(df, amt))
+    titles = {t for t, _, _ in ins}
+    assert {"Supplier concentration", "Latest month vs previous", "Direct POs (no PR)",
+            "PO cycle time", "Data quality"} <= titles
+    levels = {t: lvl for t, _, lvl in ins}
+    assert levels["Supplier concentration"] == "warn"
+
+
+def test_empty_frame_is_safe():
+    e = pd.DataFrame(columns=["Vendor name", "Total Amount (SAR)"])
+    assert a.concentration(e, "Total Amount (SAR)") is None
+    assert a.build_insights(e, "Total Amount (SAR)", None, None, None) == []
+    assert a.data_quality(e, "Total Amount (SAR)").empty
+
+
+def test_filter_year_float_vs_int():
+    d = pd.DataFrame({"Year": [2025.0, 2026.0, None], "x": [1, 2, 3]})
+    assert a.apply_filters(d, {"Year": [2026]})["x"].tolist() == [2]
+
+
+def test_unmapped_entities_and_category_coverage():
+    from light.pipeline import category_coverage, find_unmapped_entities
+    df = pd.DataFrame({"Entity": ["MAH", "ZZZ", "ZZZ"], "Year": [2025, 2025, 2026],
+                       "Main Category": ["IT", None, None],
+                       "Total Amount (SAR)": [100.0, 50.0, 50.0]})
+    bad = find_unmapped_entities(df)
+    assert bad.iloc[0]["Entity"] == "ZZZ" and bad.iloc[0]["Rows"] == 2
+    cov = category_coverage(df).set_index("Year")
+    assert cov.loc["2025", "Without category"] == 1 and cov.loc["2026", "% POs"] == 100.0

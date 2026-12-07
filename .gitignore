@@ -126,3 +126,7 @@ Thumbs.db
 # Never commit real company exports
 *.real.xlsx
 private_data/
+
+# Private company configuration and master data
+light/config_local.py
+data/Standard Vendor*.xlsx

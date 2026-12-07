@@ -8,23 +8,29 @@ Run:  streamlit run app.py
 """
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
-from light import pipeline
+from light import analytics, pipeline
+from light.compat import STRETCH
 from light.pipeline import (
     add_kpi_metrics,
     add_recall_status,
+    category_master_problem,
     clean_dataframe,
     clean_kpi_df,
     clean_recall_df,
+    find_unmapped_currencies,
+    find_unmapped_entities,
+    category_coverage,
 )
 from light.reports import to_excel_bytes, to_open_po_excel, to_summary_report_excel
-from light.theme import BRAND_SCALE, C_MID, C_PRIMARY, CSS, PIE_COLORS, style_fig
+from light.theme import BRAND_SCALE, CSS, GREEN, KHAKI, ORANGE, PIE_COLORS, SECTOR_COLORS, style_fig
 
 st.set_page_config(
     page_title="Light – Procurement Analytics",
     layout="wide",
-    page_icon="⚡",
+    page_icon="◆",
     initial_sidebar_state="expanded",
 )
 
@@ -32,7 +38,7 @@ st.markdown(CSS, unsafe_allow_html=True)
 
 st.markdown("""
 <div class="app-header">
-  <div class="avatar">⚡</div>
+  <div class="avatar">◆</div>
   <div class="header-text">
     <h1>Light</h1>
     <p>Procurement Analytics &nbsp;·&nbsp; Data Cleaning &amp; Business Intelligence</p>
@@ -46,6 +52,10 @@ def load_data(file_bytes, file_name, header_marker="entity"):
     """Cached wrapper around pipeline.load_data (auto-detects the header row)."""
     return pipeline.load_data(file_bytes, file_name, header_marker=header_marker)
 
+
+_cat_problem = category_master_problem()
+if _cat_problem:
+    st.warning(f"⚠️ **Category mapping unavailable.** Main Category / Segment / Subcategory will be blank. {_cat_problem}")
 
 tab_clean, tab_dash, tab_open, tab_summary = st.tabs([
     "  🧹  Data Cleaning  ",
@@ -151,18 +161,18 @@ with tab_clean:
 
     if upload_clean:
         with st.spinner("Cleaning data…"):
-            raw_df     = load_data(upload_clean.read(), upload_clean.name)
+            raw_df     = load_data(upload_clean.getvalue(), upload_clean.name)
             cleaned_df = clean_dataframe(raw_df)
 
             recall_df = None
             if upload_recall:
-                raw_recall_df = load_data(upload_recall.read(), upload_recall.name, header_marker="sr#")
+                raw_recall_df = load_data(upload_recall.getvalue(), upload_recall.name, header_marker="sr#")
                 recall_df     = clean_recall_df(raw_recall_df)
                 cleaned_df    = add_recall_status(cleaned_df, recall_df)
 
             kpi_df = None
             if upload_kpi:
-                raw_kpi_df = load_data(upload_kpi.read(), upload_kpi.name, header_marker="pr number")
+                raw_kpi_df = load_data(upload_kpi.getvalue(), upload_kpi.name, header_marker="pr number")
                 kpi_df     = clean_kpi_df(raw_kpi_df)
                 cleaned_df = add_kpi_metrics(cleaned_df, kpi_df)
 
@@ -179,6 +189,24 @@ with tab_clean:
         c3.metric("Canceled Rows Removed",  f"{removed:,}")
         c4.metric("New Columns Added",      f"{new_cols}")
 
+        bad_fx = find_unmapped_currencies(cleaned_df)
+        if len(bad_fx):
+            st.error("💱 **Currencies without an FX rate.** Their *Total Amount (SAR)* was left blank so spend "
+                     "is not silently misstated. Add the rates to `FX_TO_SAR` in `light/config.py` and re-run.")
+            st.dataframe(bad_fx, hide_index=True, **STRETCH)
+        bad_ent = find_unmapped_entities(cleaned_df)
+        if len(bad_ent):
+            st.warning("🏢 **Entities without a sector.** Their Sector is blank. Add them to `SECTOR_MAP` "
+                       "(`light/config_local.py`).")
+            st.dataframe(bad_ent, hide_index=True, **STRETCH)
+        if "Main Category" in cleaned_df.columns and cleaned_df["Main Category"].isna().any():
+            with st.expander("Category coverage by year (POs with a blank Buyer Group in the ERP)"):
+                st.caption("Spend of these POs cannot be split by category until the Buyer Group is filled in the ERP.")
+                st.dataframe(category_coverage(cleaned_df), hide_index=True, **STRETCH)
+            n_nc = int(cleaned_df["Main Category"].isna().sum())
+            st.warning(f"🗂️ {n_nc:,} PO(s) ({n_nc / len(cleaned_df) * 100:.1f}%) have no mapped category "
+                       "(Buyer Group not found in the category master).")
+
         if recall_df is not None and "Recall Status" in cleaned_df.columns:
             st.markdown("---")
             st.markdown('<div class="section-title">Recall Status Breakdown</div>', unsafe_allow_html=True)
@@ -194,7 +222,7 @@ with tab_clean:
                 c: st.column_config.DateColumn(c, format="M/D/YYYY")
                 for c in cleaned_df.columns if pd.api.types.is_datetime64_any_dtype(cleaned_df[c])
             }
-            st.dataframe(cleaned_df.head(100), use_container_width=True, column_config=date_col_config)
+            st.dataframe(cleaned_df.head(100), **STRETCH, column_config=date_col_config)
 
         excel_bytes = to_excel_bytes(cleaned_df)
         st.download_button(
@@ -202,7 +230,7 @@ with tab_clean:
             data=excel_bytes,
             file_name=f"PO Report_{pd.Timestamp.today().strftime('%Y-%m-%d')}_cleaned.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            **STRETCH,
         )
 
 # ══════════════════════════════════════════════════════════════
@@ -217,7 +245,7 @@ with tab_dash:
 
     if uploaded_file:
         with st.spinner("Loading data…"):
-            df = load_data(uploaded_file.read(), uploaded_file.name)
+            df = load_data(uploaded_file.getvalue(), uploaded_file.name)
             df.columns = df.columns.str.strip()
             df = df.dropna(axis=1, how="all")
             df = df.loc[:, ~df.columns.str.startswith("Column")]
@@ -228,51 +256,30 @@ with tab_dash:
 
         amt_col = "Total Amount (SAR)" if "Total Amount (SAR)" in df.columns else "Total amount"
 
-        # ── Sidebar filters ──────────────────────────────────────
+        # ── Sidebar filters (multi-select; leave empty to include everything) ──
         st.sidebar.markdown("---")
         st.sidebar.markdown("### 🎛️ Filters")
+        st.sidebar.caption("Pick one or more values. An empty filter includes everything.")
+        total_rows = len(df)
 
-        if "Entity" in df.columns:
-            opts = ["All"] + sorted(df["Entity"].dropna().unique().tolist())
-            sel = st.sidebar.selectbox("Entity", opts)
-            if sel != "All": df = df[df["Entity"] == sel]
-
-        if "Sector" in df.columns:
-            opts = ["All"] + sorted(df["Sector"].dropna().unique().tolist())
-            sel = st.sidebar.selectbox("Sector", opts)
-            if sel != "All": df = df[df["Sector"] == sel]
-
-        if "PO status" in df.columns:
-            opts = ["All"] + sorted(df["PO status"].dropna().unique().tolist())
-            sel = st.sidebar.selectbox("PO Status", opts)
-            if sel != "All": df = df[df["PO status"] == sel]
-
-        if "Main Category" in df.columns:
-            opts = ["All"] + sorted(df["Main Category"].dropna().unique().tolist())
-            sel = st.sidebar.selectbox("Main Category", opts)
-            if sel != "All": df = df[df["Main Category"] == sel]
-
-        if "Segment" in df.columns:
-            opts = ["All"] + sorted(df["Segment"].dropna().unique().tolist())
-            sel = st.sidebar.selectbox("Segment", opts)
-            if sel != "All": df = df[df["Segment"] == sel]
-
-        if "Year" in df.columns:
-            yr_vals = sorted(df["Year"].dropna().unique().tolist())
-            opts = ["All"] + [str(int(y)) for y in yr_vals]
-            sel = st.sidebar.selectbox("Year", opts)
-            if sel != "All": df = df[df["Year"] == int(sel)]
-
-        MONTH_ORDER = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
-        if "Month" in df.columns:
-            opts = ["All"] + [m for m in MONTH_ORDER if m in df["Month"].dropna().unique().tolist()]
-            sel = st.sidebar.selectbox("Month", opts)
-            if sel != "All": df = df[df["Month"] == sel]
-
-        if "Day" in df.columns:
-            opts = ["All"] + sorted([str(int(d)) for d in df["Day"].dropna().unique().tolist()], key=lambda x: int(x))
-            sel = st.sidebar.selectbox("Day", opts)
-            if sel != "All": df = df[df["Day"] == int(sel)]
+        MONTH_ORDER = analytics.MONTH_ORDER
+        filter_spec = [("Entity", "Entity"), ("Sector", "Sector"), ("PO status", "PO Status"),
+                       ("PO Category", "PO Category (Standard / Direct)"),
+                       ("Main Category", "Main Category"), ("Segment", "Segment"),
+                       ("Vendor name", "Vendor"), ("Year", "Year"), ("Month", "Month")]
+        selections = {}
+        for col, label in filter_spec:
+            if col not in df.columns:
+                continue
+            vals = df[col].dropna().unique().tolist()
+            if col == "Month":
+                vals = [m for m in MONTH_ORDER if m in vals]
+            elif col == "Year":
+                vals = sorted(int(v) for v in vals)
+            else:
+                vals = sorted(vals, key=str)
+            selections[col] = st.sidebar.multiselect(label, vals, key=f"dash_f_{col}")
+        df = analytics.apply_filters(df, selections)
 
         if "Create Date" in df.columns:
             mn, mx = df["Create Date"].min(), df["Create Date"].max()
@@ -282,6 +289,15 @@ with tab_dash:
                 if len(dr) == 2:
                     df = df[(df["Create Date"].dt.date >= dr[0]) &
                             (df["Create Date"].dt.date <= dr[1])]
+        df = df.copy()
+        st.caption(f"Showing **{len(df):,}** of {total_rows:,} POs after filters.")
+        if df.empty:
+            st.warning("No POs match the selected filters.")
+            st.stop()
+
+        trend = analytics.monthly_trend(df, amt_col)
+        conc = analytics.concentration(df, amt_col)
+        dq = analytics.data_quality(df, amt_col)
 
         # ── KPIs ─────────────────────────────────────────────────
         st.markdown('<div class="section-title">📌 Key Metrics</div>', unsafe_allow_html=True)
@@ -301,6 +317,29 @@ with tab_dash:
             rate = exempted / len(df) * 100 if len(df) > 0 else 0
             k5.metric("Bid Exemption Rate", f"{rate:.1f}%")
 
+        x1, x2, x3, x4, x5 = st.columns(5)
+        if amt_col in df.columns:
+            x1.metric("Avg PO Value (SAR)", analytics.fmt_sar(df[amt_col].mean()))
+        if "PO status" in df.columns:
+            is_open = df["PO status"].astype(str).str.strip().eq("Open order")
+            x2.metric("Open POs", f"{int(is_open.sum()):,}", help=f"{is_open.mean() * 100:.1f}% of the POs in this view")
+        if "PO Category" in df.columns:
+            x3.metric("Direct PO Rate", f"{(df['PO Category'] == 'Direct PO').mean() * 100:.1f}%")
+        if "PO Cycle Time" in df.columns:
+            ct_all = pd.to_numeric(df["PO Cycle Time"], errors="coerce")
+            if ct_all.notna().any():
+                x4.metric("Median / P90 Cycle", f"{ct_all.median():.0f} / {ct_all.quantile(.9):.0f} d")
+        if "Recall Status" in df.columns:
+            x5.metric("Recall Rate", f"{(df['Recall Status'] != 'Not recalled').mean() * 100:.1f}%")
+
+        # ── Key insights (auto-generated) ────────────────────────
+        insights = analytics.build_insights(df, amt_col, trend, conc, dq)
+        if insights:
+            st.markdown('<div class="section-title">💡 Key Insights</div>', unsafe_allow_html=True)
+            for title, text, level in insights:
+                (st.warning if level == "warn" else st.success)(
+                    f"**{title}.** {text}", icon="⚠️" if level == "warn" else "✅")
+
         st.markdown("---")
 
         # ── Row 1: PO Status | PO Type Count ─────────────────────
@@ -316,7 +355,7 @@ with tab_dash:
                              color_discrete_sequence=PIE_COLORS)
                 fig.update_traces(textposition="outside", textinfo="percent+label",
                                   pull=[0.03]*len(sc))
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         with r1b:
             if "PO type" in df.columns:
@@ -329,7 +368,7 @@ with tab_dash:
                              text="Count")
                 fig.update_traces(texttemplate="%{text:,}", textposition="outside")
                 fig.update_layout(showlegend=False, xaxis_tickangle=-20)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         # ── Row 2: Monthly Spend Trend | Spend by Year ───────────
         st.markdown("---")
@@ -343,11 +382,11 @@ with tab_dash:
                 monthly.columns = ["Month", "Amount (SAR)"]
                 fig = px.area(monthly, x="Month", y="Amount (SAR)",
                               title="Monthly Spend Trend (SAR)",
-                              color_discrete_sequence=[C_PRIMARY])
+                              color_discrete_sequence=[GREEN])
                 fig.update_traces(line_width=2.5, fill="tozeroy",
-                                  fillcolor="rgba(124,58,237,0.1)")
+                                  fillcolor="rgba(36,51,34,0.12)")
                 fig.update_xaxes(tickangle=45)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         with r2b:
             if "Year" in df.columns and amt_col in df.columns:
@@ -361,7 +400,8 @@ with tab_dash:
                              text="Amount (SAR)")
                 fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
                 fig.update_layout(coloraxis_showscale=False)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                fig.update_xaxes(type="category")   # years are labels, not numbers (no 2,024.5 ticks)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         # ── Row 3: Spend by Sector | Top 10 Vendors ─────────────
         st.markdown("---")
@@ -375,11 +415,11 @@ with tab_dash:
                 fig = px.bar(sec, x="Sector", y="Amount (SAR)",
                              title="Spend by Sector",
                              color="Sector",
-                             color_discrete_sequence=PIE_COLORS,
+                             color_discrete_map=SECTOR_COLORS,
                              text="Amount (SAR)")
                 fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
                 fig.update_layout(showlegend=False, xaxis_tickangle=-20)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         with r3b:
             if amt_col in df.columns and "Vendor name" in df.columns:
@@ -390,7 +430,7 @@ with tab_dash:
                              title="Top 10 Vendors by Spend",
                              color="Amount (SAR)", color_continuous_scale=BRAND_SCALE)
                 fig.update_layout(yaxis=dict(autorange="reversed"), coloraxis_showscale=False)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         # ── Row 4: Segment Spend | Main Category Spend ───────────
         st.markdown("---")
@@ -405,7 +445,7 @@ with tab_dash:
                              title="Spend by Segment",
                              color="Amount (SAR)", color_continuous_scale=BRAND_SCALE)
                 fig.update_layout(yaxis=dict(autorange="reversed"), coloraxis_showscale=False)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         with r4b:
             if "Main Category" in df.columns and amt_col in df.columns:
@@ -415,7 +455,7 @@ with tab_dash:
                              title="Spend Share by Main Category", hole=0.45,
                              color_discrete_sequence=PIE_COLORS)
                 fig.update_traces(textposition="outside", textinfo="percent+label")
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         # ── Row 5: Segment PO Count | Subcategory Spend ──────────
         r5a, r5b = st.columns(2)
@@ -430,7 +470,7 @@ with tab_dash:
                              text="PO Count")
                 fig.update_traces(texttemplate="%{text:,}", textposition="outside")
                 fig.update_layout(yaxis=dict(autorange="reversed"), coloraxis_showscale=False)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         with r5b:
             if "Subcategory" in df.columns and amt_col in df.columns:
@@ -440,7 +480,7 @@ with tab_dash:
                              title="Top 10 Subcategories by Spend",
                              color="Amount (SAR)", color_continuous_scale=BRAND_SCALE)
                 fig.update_layout(yaxis=dict(autorange="reversed"), coloraxis_showscale=False)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         # ── Row 6: Bid Exemption | Approval Status ───────────────
         st.markdown("---")
@@ -454,9 +494,9 @@ with tab_dash:
                 bid["Bid Exemption"] = bid["Bid Exemption"].map({0: "No Exemption", 1: "Exempted"})
                 fig = px.pie(bid, names="Bid Exemption", values="Count",
                              title="Bid Exemption Breakdown", hole=0.5,
-                             color_discrete_sequence=[C_PRIMARY, C_MID])
+                             color_discrete_sequence=[GREEN, ORANGE])
                 fig.update_traces(textposition="outside", textinfo="percent+label", pull=[0.03, 0])
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         with r6b:
             if "Approval status" in df.columns:
@@ -469,7 +509,7 @@ with tab_dash:
                              text="Count")
                 fig.update_traces(texttemplate="%{text:,}", textposition="outside")
                 fig.update_layout(showlegend=False)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         # ── Row 7: Cycle Time by Category | Monthly PO Volume ────
         st.markdown("---")
@@ -487,7 +527,7 @@ with tab_dash:
                              title="Avg PO Cycle Time by Category",
                              color="Avg Cycle Time (Days)", color_continuous_scale=BRAND_SCALE)
                 fig.update_layout(yaxis=dict(autorange="reversed"), coloraxis_showscale=False)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
 
         with r7b:
             if "Create Date" in df.columns:
@@ -498,7 +538,41 @@ with tab_dash:
                              title="Monthly PO Volume",
                              color="PO Count", color_continuous_scale=BRAND_SCALE)
                 fig.update_layout(coloraxis_showscale=False, xaxis_tickangle=45)
-                st.plotly_chart(style_fig(fig), use_container_width=True)
+                st.plotly_chart(style_fig(fig), **STRETCH)
+
+        # ── Supplier concentration (Pareto) ───────────────────────
+        if conc and "Vendor name" in df.columns:
+            st.markdown("---")
+            st.markdown('<div class="section-title">🏭 Supplier Concentration</div>', unsafe_allow_html=True)
+            n_top = st.slider("Suppliers shown in Pareto", 5, 50, 15, key="dash_pareto_n")
+            par = analytics.pareto(df, amt_col, "Vendor name", n_top)
+            fig = go.Figure()
+            fig.add_bar(x=par["Vendor name"], y=par["Spend"], name="Spend (SAR)", marker_color=GREEN)
+            fig.add_scatter(x=par["Vendor name"], y=par["Cum %"], name="Cumulative % of spend", yaxis="y2",
+                            mode="lines+markers", line=dict(color=ORANGE))
+            fig.update_layout(title="Supplier Pareto: how much of the spend sits with few suppliers",
+                              yaxis2=dict(overlaying="y", side="right", range=[0, 105], title="%"),
+                              legend=dict(orientation="h", y=-0.35), xaxis_tickangle=-40)
+            st.plotly_chart(style_fig(fig), **STRETCH)
+            h1, h2, h3, h4 = st.columns(4)
+            h1.metric("Active Suppliers", f"{conc['suppliers']:,}")
+            h2.metric("Top Supplier Share", f"{conc['top1']:.1f}%")
+            h3.metric("Top-10 Share", f"{conc['top10']:.1f}%")
+            h4.metric("HHI", f"{conc['hhi']:,.0f}",
+                      help=f"Herfindahl-Hirschman index ({analytics.hhi_label(conc['hhi'])}): "
+                           "<1,500 diversified, 1,500-2,500 moderate, >2,500 concentrated.")
+            one, tot = analytics.single_po_suppliers(df)
+            if tot:
+                st.caption(f"{one:,} of {tot:,} suppliers ({one / tot * 100:.0f}%) have a single PO in this view: "
+                           "a tail-spend / consolidation opportunity.")
+
+        # ── Data quality ──────────────────────────────────────────
+        with st.expander(f"🧪 Data quality ({len(dq)} issue type{'s' if len(dq) != 1 else ''} found)",
+                         expanded=bool(len(dq))):
+            if len(dq):
+                st.dataframe(dq, hide_index=True, **STRETCH)
+            else:
+                st.success("No data-quality issues detected in the filtered view.")
 
         # ── Filtered Data + Download ──────────────────────────────
         st.markdown("---")
@@ -508,25 +582,32 @@ with tab_dash:
         with col_info:
             st.markdown(f"Showing **{len(df):,}** rows · **{len(df.columns)}** columns")
         with col_dl:
+            st.download_button(
+                label="⬇️  CSV",
+                data=df.to_csv(index=False).encode("utf-8-sig"),
+                file_name=f"PO Report_{pd.Timestamp.today().strftime('%Y-%m-%d')}_filtered.csv",
+                mime="text/csv",
+                **STRETCH,
+            )
             dl_bytes = to_excel_bytes(df)
             st.download_button(
                 label="⬇️  Download Filtered Data",
                 data=dl_bytes,
                 file_name=f"PO Report_{pd.Timestamp.today().strftime('%Y-%m-%d')}_filtered.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
+                **STRETCH,
             )
 
         with st.expander("View Data Table", expanded=False):
-            st.dataframe(df, use_container_width=True, height=400)
+            st.dataframe(df, **STRETCH, height=400)
 
     else:
         st.markdown("""
         <div class="section-card" style="text-align:center; padding:56px 24px;">
           <div style="font-size:3.5rem; margin-bottom:16px;">📊</div>
-          <h3 style="color:#4c1d95; margin:0 0 8px 0; font-weight:700;">Upload a PO Report to Get Started</h3>
-          <p style="color:#7c3aed; margin:0 0 6px 0; font-size:0.95rem;">Dashboard renders instantly on upload.</p>
-          <p style="color:#a78bfa; margin:0; font-size:0.85rem;">Supports Excel (.xlsx, .xls) and CSV · Headers auto-detected</p>
+          <h3 style="color:#243322; margin:0 0 8px 0; font-weight:700;">Upload a PO Report to Get Started</h3>
+          <p style="color:#c57e1f; margin:0 0 6px 0; font-size:0.95rem;">Dashboard renders instantly on upload.</p>
+          <p style="color:#889985; margin:0; font-size:0.85rem;">Supports Excel (.xlsx, .xls) and CSV · Headers auto-detected</p>
         </div>
         """, unsafe_allow_html=True)
 
@@ -569,7 +650,7 @@ with tab_open:
 
     if upload_open:
         with st.spinner("Processing Open POs…"):
-            open_raw = load_data(upload_open.read(), upload_open.name)
+            open_raw = load_data(upload_open.getvalue(), upload_open.name)
             open_raw.columns = open_raw.columns.str.strip()
             open_raw = open_raw.dropna(axis=1, how="all")
 
@@ -663,16 +744,16 @@ with tab_open:
                     data=open_bytes,
                     file_name=f"Open PO Report_{pd.Timestamp.today().strftime('%Y-%m-%d')}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
+                    **STRETCH,
                 )
 
     else:
         st.markdown("""
         <div class="section-card" style="text-align:center; padding:56px 24px;">
           <div style="font-size:3.5rem; margin-bottom:16px;">📋</div>
-          <h3 style="color:#4c1d95; margin:0 0 8px 0; font-weight:700;">Upload a Cleaned PO Report</h3>
-          <p style="color:#7c3aed; margin:0 0 6px 0; font-size:0.95rem;">Upload your cleaned file to generate the Open PO Tracker.</p>
-          <p style="color:#a78bfa; margin:0; font-size:0.85rem;">Open POs will be split by entity into separate sheets automatically.</p>
+          <h3 style="color:#243322; margin:0 0 8px 0; font-weight:700;">Upload a Cleaned PO Report</h3>
+          <p style="color:#c57e1f; margin:0 0 6px 0; font-size:0.95rem;">Upload your cleaned file to generate the Open PO Tracker.</p>
+          <p style="color:#889985; margin:0; font-size:0.85rem;">Open POs will be split by entity into separate sheets automatically.</p>
         </div>
         """, unsafe_allow_html=True)
 
@@ -720,7 +801,7 @@ with tab_summary:
 
     if upload_summary:
         with st.spinner("Processing data…"):
-            sum_raw = load_data(upload_summary.read(), upload_summary.name)
+            sum_raw = load_data(upload_summary.getvalue(), upload_summary.name)
             sum_raw.columns = sum_raw.columns.str.strip()
             sum_raw = sum_raw.dropna(axis=1, how="all")
             if "Sector" not in sum_raw.columns:
@@ -779,7 +860,7 @@ with tab_summary:
                         sec_grp = sec_grp.merge(sec_spend, on="Sector")
                         sec_grp.columns = ["Sector","PO Count","Spend (SAR)"]
                         sec_grp["% of Total"] = (sec_grp["PO Count"] / sec_grp["PO Count"].sum() * 100).round(1)
-                    st.dataframe(sec_grp, use_container_width=True, hide_index=True)
+                    st.dataframe(sec_grp, **STRETCH, hide_index=True)
 
                 st.markdown("---")
                 st.markdown('<div class="section-title">📋 Entity × Year Matrix</div>', unsafe_allow_html=True)
@@ -788,7 +869,7 @@ with tab_summary:
                     matrix.columns = ["Entity","Year","PO Count"]
                     matrix["Year"] = matrix["Year"].astype(str)
                     pivot = matrix.pivot(index="Entity", columns="Year", values="PO Count").fillna(0).astype(int)
-                    st.dataframe(pivot, use_container_width=True)
+                    st.dataframe(pivot, **STRETCH)
 
                 st.markdown("---")
                 st.markdown('<div class="section-title">🗂️ Column Selection</div>', unsafe_allow_html=True)
@@ -850,7 +931,7 @@ with tab_summary:
                     data=sum_bytes,
                     file_name=f"PO Summary Report_{pd.Timestamp.today().strftime('%Y-%m-%d')}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
+                    **STRETCH,
                 )
                 
                 st.info("📊 **Report Structure (Filtered):**\n"
@@ -862,8 +943,8 @@ with tab_summary:
         st.markdown("""
         <div class="section-card" style="text-align:center; padding:56px 24px;">
           <div style="font-size:3.5rem; margin-bottom:16px;">📈</div>
-          <h3 style="color:#4c1d95; margin:0 0 8px 0; font-weight:700;">Upload a Cleaned PO Report</h3>
-          <p style="color:#7c3aed; margin:0 0 6px 0; font-size:0.95rem;">Generates a complete summary report with Summary sheet, Entity×Year breakdown, and Cleaned Data.</p>
-          <p style="color:#a78bfa; margin:0; font-size:0.85rem;">Multiple sheets with professional formatting & complete data export.</p>
+          <h3 style="color:#243322; margin:0 0 8px 0; font-weight:700;">Upload a Cleaned PO Report</h3>
+          <p style="color:#c57e1f; margin:0 0 6px 0; font-size:0.95rem;">Generates a complete summary report with Summary sheet, Entity×Year breakdown, and Cleaned Data.</p>
+          <p style="color:#889985; margin:0; font-size:0.85rem;">Multiple sheets with professional formatting & complete data export.</p>
         </div>
         """, unsafe_allow_html=True)

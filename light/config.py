@@ -55,6 +55,7 @@ PAYMENT_TERM_MAP: dict[str, str] = {
     "30 days after invoice date": "Credit 30",
     "due 30 days": "Credit 30",
     "45 days after invoice date": "Credit 45",
+    "due 45 days": "Credit 45",
     "45 days credit": "Credit 45",
     "60 days after invoice date": "Credit 60",
     "due 60 days": "Credit 60",
@@ -81,3 +82,16 @@ WORK_WEEKMASK = "1111001"
 
 # ── Branding ─────────────────────────────────────────────────────
 LOGO_PATH = ROOT_DIR / "assets" / "logo.png"
+
+
+# ── Private overrides ────────────────────────────────────────────
+# Real entity codes, sector map, FX and category-master location belong in
+# light/config_local.py, which is git-ignored so company data never reaches
+# a public repository. Any UPPER_CASE name defined there replaces the sample
+# value above (e.g. SECTOR_MAP, FX_TO_SAR, CATEGORY_FILE, CATEGORY_SHEET).
+import os as _os
+if not _os.environ.get("LIGHT_IGNORE_LOCAL_CONFIG"):   # tests use the sample values
+    try:
+        from .config_local import *  # noqa: F401,F403
+    except ImportError:
+        pass

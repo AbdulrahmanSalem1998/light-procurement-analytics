@@ -66,6 +66,64 @@ def standardize_payment_term(raw):
     return PAYMENT_TERM_MAP.get(raw_stripped.lower(), raw_stripped)
 
 
+# ── FX helpers ─────────────────────────────────────────────────
+_FX_UPPER = {str(k).strip().upper(): v for k, v in FX_TO_SAR.items()}
+
+def fx_rate(currency):
+    """Rate to SAR for a currency code (case-insensitive), or None if not configured."""
+    if pd.isna(currency):
+        return None
+    return _FX_UPPER.get(str(currency).strip().upper())
+
+def find_unmapped_currencies(df):
+    """DataFrame (Currency, Rows) of currency codes in df that have no FX rate."""
+    if "Currency" not in df.columns:
+        return pd.DataFrame(columns=["Currency", "Rows"])
+    cur = df["Currency"].dropna().astype(str).str.strip()
+    bad = cur[~cur.str.upper().isin(_FX_UPPER)]
+    if bad.empty:
+        return pd.DataFrame(columns=["Currency", "Rows"])
+    return bad.value_counts().rename_axis("Currency").reset_index(name="Rows")
+
+
+def find_unmapped_entities(df):
+    """DataFrame (Entity, Rows) of entity codes that have no sector in SECTOR_MAP."""
+    if "Entity" not in df.columns:
+        return pd.DataFrame(columns=["Entity", "Rows"])
+    ent = df["Entity"].dropna().astype(str).str.strip().str.upper()
+    bad = ent[~ent.isin({str(k).upper() for k in SECTOR_MAP})]
+    if bad.empty:
+        return pd.DataFrame(columns=["Entity", "Rows"])
+    return bad.value_counts().rename_axis("Entity").reset_index(name="Rows")
+
+
+def category_coverage(df, amt="Total Amount (SAR)"):
+    """Share of POs and spend WITHOUT a Main Category, per Year (blank Buyer Group in the ERP)."""
+    if "Main Category" not in df.columns or "Year" not in df.columns:
+        return pd.DataFrame(columns=["Year", "POs", "Without category", "% POs", "% spend"])
+    d = df.copy()
+    d["_blank"] = d["Main Category"].isna()
+    d["_amt"] = pd.to_numeric(d[amt], errors="coerce").fillna(0) if amt in d.columns else 0.0
+    g = d.groupby("Year").apply(lambda x: pd.Series({
+        "POs": len(x), "Without category": int(x["_blank"].sum()),
+        "% POs": round(x["_blank"].mean() * 100, 1),
+        "% spend": round(x.loc[x["_blank"], "_amt"].sum() / x["_amt"].sum() * 100, 1) if x["_amt"].sum() else 0.0,
+    }), include_groups=False) if _pandas_supports_include_groups() else d.groupby("Year").apply(lambda x: pd.Series({
+        "POs": len(x), "Without category": int(x["_blank"].sum()),
+        "% POs": round(x["_blank"].mean() * 100, 1),
+        "% spend": round(x.loc[x["_blank"], "_amt"].sum() / x["_amt"].sum() * 100, 1) if x["_amt"].sum() else 0.0,
+    }))
+    g = g.reset_index()
+    g["Year"] = g["Year"].astype(int).astype(str)
+    g["POs"] = g["POs"].astype(int)
+    g["Without category"] = g["Without category"].astype(int)
+    return g
+
+
+def _pandas_supports_include_groups():
+    return tuple(int(x) for x in pd.__version__.split(".")[:2]) >= (2, 2)
+
+
 # ── Vendor category master ─────────────────────────────────────
 @lru_cache(maxsize=4)
 def load_category_maps(path: str | Path = CATEGORY_FILE, sheet: str = CATEGORY_SHEET):
@@ -91,6 +149,17 @@ def load_category_maps(path: str | Path = CATEGORY_FILE, sheet: str = CATEGORY_S
     except (FileNotFoundError, ValueError, KeyError):
         pass
     return code_to_main, code_to_seg, code_to_sub
+
+
+def category_master_problem(path: str | Path = CATEGORY_FILE, sheet: str = CATEGORY_SHEET):
+    """Message describing why the category master could not be used, or None if it is fine.
+    load_category_maps() deliberately never raises; this lets the UI tell the user."""
+    main, _, _ = load_category_maps(path, sheet)
+    if main:
+        return None
+    if not Path(path).exists():
+        return f"Category file not found: {path}"
+    return f"No category codes could be read from sheet '{sheet}' in {path}"
 
 
 def _lookup(mapping, code):
@@ -154,10 +223,14 @@ def clean_dataframe(df):
         df = df[df["PO status"].str.strip() != "Canceled"].copy()
 
     if "Total amount" in df.columns and "Currency" in df.columns:
-        df["Total Amount (SAR)"] = df.apply(
-            lambda r: round(r["Total amount"] * FX_TO_SAR.get(str(r["Currency"]).strip().upper(), 1), 2)
-            if pd.notna(r["Total amount"]) else None, axis=1
-        )
+        # Currencies without a configured rate are left blank (and reported by
+        # find_unmapped_currencies) instead of silently being treated as SAR 1:1.
+        def _to_sar(r):
+            if pd.isna(r["Total amount"]):
+                return None
+            rate = fx_rate(r["Currency"])
+            return round(r["Total amount"] * rate, 2) if rate is not None else None
+        df["Total Amount (SAR)"] = df.apply(_to_sar, axis=1)
 
     if "PO Cycle Time" in df.columns:
         df["PO Cycle Time"] = df["PO Cycle Time"].apply(parse_cycle_time_to_days)
@@ -272,10 +345,16 @@ def add_recall_status(main_df, recall_df):
         main_df["Days to Action Recall"] = None
         return main_df
 
-    recall_sorted = recall_df.sort_values("Action Date") if "Action Date" in recall_df.columns else recall_df
-    recall_sorted = recall_sorted.copy()
+    recall_sorted = (recall_df.sort_values("Action Date", kind="stable")
+                     if "Action Date" in recall_df.columns else recall_df).copy()
+    if "Action Type" in recall_sorted.columns:  # events with no action type carry no information
+        has_type = (recall_sorted["Action Type"].notna()
+                    & ~recall_sorted["Action Type"].astype(str).str.strip().str.lower().isin(["", "nan", "none"]))
+        recall_sorted = recall_sorted[has_type]
     recall_sorted["_po_key"] = recall_sorted[po_col_recall].astype(str).str.strip().str.upper()
-    latest = recall_sorted.groupby("_po_key").last()  # most recent row per normalized PO key
+    # One complete row per PO (the latest). groupby().last() would pick the last NON-NULL value
+    # per column independently and could mix Action Type / Action Date from different events.
+    latest = recall_sorted.drop_duplicates(subset="_po_key", keep="last").set_index("_po_key")
 
     latest_action_type = latest["Action Type"] if "Action Type" in latest.columns else pd.Series(dtype=object)
     latest_action_date = latest["Action Date"] if "Action Date" in latest.columns else pd.Series(dtype="datetime64[ns]")
